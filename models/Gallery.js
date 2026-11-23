@@ -6,6 +6,7 @@ const gallerySchema = new mongoose.Schema(
     image: { type: String, required: true }, // base64 ya URL
     category: { type: String, default: "General" }, // General/Events/Training/Ceremony
     description: { type: String, default: "" },
+    isPublished: { type: Boolean, default: false },
   },
   { timestamps: true },
 );

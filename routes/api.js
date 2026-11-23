@@ -9,6 +9,7 @@ const authMiddleware = require("../middleware/authMiddleware");
 const Event = require("../models/Event");
 const News = require("../models/News");
 const Gallery = require("../models/Gallery");
+const GalleryFolder = require("../models/GalleryFolder");
 const Course = require("../models/Course");
 const Subject = require("../models/Subject");
 const Lesson = require("../models/Lesson");
@@ -639,10 +640,107 @@ router.delete("/news/:id", authMiddleware, async (req, res) => {
 //                  GALLERY ROUTES
 // =========================================================
 
-// CREATE GALLERY IMAGE
-router.post("/gallery", authMiddleware, async (req, res) => {
+// LIST GALLERY FOLDERS (create records for existing image categories once)
+router.get("/gallery/folders", authMiddleware, authMiddleware.adminOnly, async (req, res) => {
   try {
-    const gallery = await Gallery.create(req.body);
+    const categories = await Gallery.distinct("category");
+    const folderNames = [...new Set(["General", ...categories.filter(Boolean)])];
+    await GalleryFolder.bulkWrite(
+      folderNames.map((name) => ({
+        updateOne: {
+          filter: { name },
+          update: { $setOnInsert: { name } },
+          upsert: true,
+        },
+      })),
+    );
+    const folders = await GalleryFolder.find().sort({ name: 1 });
+    res.json(folders);
+  } catch (err) {
+    res.status(500).json({ message: "Failed to load gallery folders", error: err.message });
+  }
+});
+
+// CREATE GALLERY FOLDER
+router.post("/gallery/folders", authMiddleware, authMiddleware.adminOnly, async (req, res) => {
+  try {
+    const name = String(req.body.name || "").trim();
+    if (!name) return res.status(400).json({ message: "Folder name is required" });
+    const existing = await GalleryFolder.findOne({
+      name: { $regex: `^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, $options: "i" },
+    });
+    if (existing) return res.status(409).json({ message: "A folder with this name already exists" });
+    const folder = await GalleryFolder.create({
+      name,
+      description: String(req.body.description || "").trim(),
+      isPublished: false,
+    });
+    res.status(201).json({ message: "Folder created", data: folder });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to create folder", error: err.message });
+  }
+});
+
+// RENAME, DESCRIBE OR PUBLISH GALLERY FOLDER
+router.put("/gallery/folders/:id", authMiddleware, authMiddleware.adminOnly, async (req, res) => {
+  try {
+    const folder = await GalleryFolder.findById(req.params.id);
+    if (!folder) return res.status(404).json({ message: "Folder not found" });
+
+    const previousName = folder.name;
+    if (req.body.name !== undefined) {
+      const name = String(req.body.name).trim();
+      if (!name) return res.status(400).json({ message: "Folder name is required" });
+      const duplicate = await GalleryFolder.findOne({
+        _id: { $ne: folder._id },
+        name: { $regex: `^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, $options: "i" },
+      });
+      if (duplicate) return res.status(409).json({ message: "A folder with this name already exists" });
+      folder.name = name;
+    }
+    if (req.body.description !== undefined) {
+      folder.description = String(req.body.description).trim();
+    }
+    if (req.body.isPublished !== undefined) {
+      folder.isPublished = Boolean(req.body.isPublished);
+    }
+
+    if (folder.name !== previousName) {
+      await Gallery.updateMany({ category: previousName }, { $set: { category: folder.name } });
+    }
+    await folder.save();
+    res.json({ message: "Folder updated", data: folder });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to update folder", error: err.message });
+  }
+});
+
+// DELETE GALLERY FOLDER AND ITS IMAGES
+router.delete("/gallery/folders/:id", authMiddleware, authMiddleware.adminOnly, async (req, res) => {
+  try {
+    const folder = await GalleryFolder.findById(req.params.id);
+    if (!folder) return res.status(404).json({ message: "Folder not found" });
+    const result = await Gallery.deleteMany({ category: folder.name });
+    await folder.deleteOne();
+    res.json({ message: "Folder and its images deleted", deletedImages: result.deletedCount });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to delete folder", error: err.message });
+  }
+});
+
+// CREATE GALLERY IMAGE
+router.post("/gallery", authMiddleware, authMiddleware.adminOnly, async (req, res) => {
+  try {
+    const category = String(req.body.category || "General").trim();
+    const folder = await GalleryFolder.findOne({ name: category });
+    if (!folder) return res.status(400).json({ message: "Select a valid gallery folder" });
+    const gallery = await Gallery.create({
+      image: req.body.image,
+      title: req.body.title || "",
+      description: req.body.description || "",
+      category: folder.name,
+      isPublished: Boolean(req.body.isPublished),
+    });
     res.status(201).json({
       message: "Image added to gallery ✅",
       data: gallery,
@@ -652,8 +750,8 @@ router.post("/gallery", authMiddleware, async (req, res) => {
   }
 });
 
-// LIST ALL GALLERY
-router.get("/gallery", async (req, res) => {
+// LIST ALL GALLERY FOR ADMIN
+router.get("/gallery", authMiddleware, authMiddleware.adminOnly, async (req, res) => {
   try {
     const gallery = await Gallery.find().sort({ createdAt: -1 });
     res.json(gallery);
@@ -662,11 +760,52 @@ router.get("/gallery", async (req, res) => {
   }
 });
 
-// UPDATE GALLERY
-router.put("/gallery/:id", authMiddleware, async (req, res) => {
+// LIST ONLY PUBLISHED GALLERY CONTENT FOR SIGNED-IN USERS
+router.get("/user/gallery", authMiddleware, async (req, res) => {
   try {
-    const gallery = await Gallery.findByIdAndUpdate(req.params.id, req.body, {
+    if (req.user.role !== "user") {
+      return res.status(403).json({ message: "User access only" });
+    }
+    const folders = await GalleryFolder.find().select("name description isPublished");
+    const publishedFolderNames = folders
+      .filter((folder) => folder.isPublished)
+      .map((folder) => folder.name);
+    const folderDescriptions = new Map(
+      folders.map((folder) => [folder.name, folder.description]),
+    );
+    const gallery = await Gallery.find({
+      $or: [
+        { isPublished: true },
+        { category: { $in: publishedFolderNames } },
+      ],
+    }).sort({ createdAt: -1 });
+    res.json(
+      gallery.map((image) => ({
+        ...image.toObject(),
+        folderDescription: folderDescriptions.get(image.category) || "",
+      })),
+    );
+  } catch (err) {
+    res.status(500).json({ message: "Failed to load published gallery", error: err.message });
+  }
+});
+
+// UPDATE GALLERY
+router.put("/gallery/:id", authMiddleware, authMiddleware.adminOnly, async (req, res) => {
+  try {
+    const updates = {};
+    for (const field of ["title", "description", "isPublished"]) {
+      if (req.body[field] !== undefined) updates[field] = req.body[field];
+    }
+    if (req.body.category !== undefined) {
+      const category = String(req.body.category).trim();
+      const folder = await GalleryFolder.findOne({ name: category });
+      if (!folder) return res.status(400).json({ message: "Select a valid gallery folder" });
+      updates.category = folder.name;
+    }
+    const gallery = await Gallery.findByIdAndUpdate(req.params.id, updates, {
       new: true,
+      runValidators: true,
     });
     if (!gallery) return res.status(404).json({ message: "Image not found" });
     res.json({ message: "Image updated ✅", data: gallery });
@@ -676,7 +815,7 @@ router.put("/gallery/:id", authMiddleware, async (req, res) => {
 });
 
 // DELETE GALLERY IMAGE
-router.delete("/gallery/:id", authMiddleware, async (req, res) => {
+router.delete("/gallery/:id", authMiddleware, authMiddleware.adminOnly, async (req, res) => {
   try {
     await Gallery.findByIdAndDelete(req.params.id);
     res.json({ message: "Image deleted ✅" });

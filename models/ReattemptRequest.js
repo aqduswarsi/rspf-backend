@@ -22,6 +22,11 @@ const reattemptRequestSchema = new mongoose.Schema(
     adminNote: { type: String, default: "" },
     respondedBy: { type: String, default: "" },
     respondedAt: { type: Date, default: null },
+
+    // One-time reattempt: set to true once the user submits the reattempt.
+    // The request is kept (not deleted) so we can block a second reattempt.
+    used: { type: Boolean, default: false },
+    usedAt: { type: Date, default: null },
   },
   { timestamps: true },
 );

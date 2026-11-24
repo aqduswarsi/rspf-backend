@@ -1966,7 +1966,6 @@ router.post("/education/exams/:id/questions", authMiddleware, async (req, res) =
 //              USER: AVAILABLE EXAMS
 // =========================================================
 
-// ---------- USER: GET EXAM + QUESTIONS ----------
 router.get("/user/exams/:id", authMiddleware, async (req, res) => {
   try {
     if (req.user.role !== "user") {
@@ -1981,45 +1980,61 @@ router.get("/user/exams/:id", authMiddleware, async (req, res) => {
     if (!exam) return res.status(404).json({ message: "Exam not found" });
     if (!exam.isActive) return res.status(400).json({ message: "Exam is not active" });
 
-    // 👇 NEW: Time check (server-side security)
-    const now = new Date();
-    if (exam.startTime && now < new Date(exam.startTime)) {
-      return res.status(403).json({
-        message: "The exam has not started yet. Please wait until it starts.",
-        statusMessage: "not_started",
-        startTime: exam.startTime,
-      });
-    }
-    if (exam.endTime && now > new Date(exam.endTime)) {
-      return res.status(403).json({
-        message: "The exam has ended.",
-        statusMessage: "ended",
-      });
-    }
-
-    // ✅ Already attempted check
     const existingResult = await ExamResult.findOne({
       userId: req.user.userId,
       examId: exam._id,
     });
 
-    if (existingResult) {
-      const approved = await ReattemptRequest.findOne({
-        userId: req.user.userId,
-        examId: exam._id,
-        status: "approved",
-      });
+    // Approved + not yet used reattempt
+    const approvedReattempt = await ReattemptRequest.findOne({
+      userId: req.user.userId,
+      examId: exam._id,
+      status: "approved",
+      used: { $ne: true },
+    });
 
-      if (!approved) {
+    // Time window check - skipped when the user has an approved reattempt
+    if (!approvedReattempt) {
+      const now = new Date();
+      if (exam.startTime && now < new Date(exam.startTime)) {
         return res.status(403).json({
-          message:
-            "You have already attempted this exam. Submit a request to retake it.",
-          alreadyAttempted: true,
+          message: "The exam has not started yet. Please wait until it starts.",
+          statusMessage: "not_started",
+          startTime: exam.startTime,
+        });
+      }
+      if (exam.endTime && now > new Date(exam.endTime)) {
+        return res.status(403).json({
+          message: "The exam has ended.",
+          statusMessage: "ended",
         });
       }
     }
 
-    // ⚠️ Do not send correctAnswer to the user
+    // Already attempted and no usable reattempt
+    if (existingResult && !approvedReattempt) {
+      const usedReattempt = await ReattemptRequest.findOne({
+        userId: req.user.userId,
+        examId: exam._id,
+        status: "approved",
+        used: true,
+      });
+
+      if (usedReattempt) {
+        return res.status(403).json({
+          message: "Your one reattempt for this exam has been used.",
+          reattemptUsed: true,
+        });
+      }
+
+      return res.status(403).json({
+        message:
+          "You have already attempted this exam. Submit a request to retake it.",
+        alreadyAttempted: true,
+      });
+    }
+
+    // Do not send correctAnswer to the user
     const safeQuestions = (exam.questionIds || []).map((q) => ({
       _id: q._id,
       question: q.question,
@@ -2035,10 +2050,11 @@ router.get("/user/exams/:id", authMiddleware, async (req, res) => {
       description: exam.description,
       duration: exam.duration,
       passPercentage: exam.passPercentage,
-      startTime: exam.startTime, // 👈 NEW
-      endTime: exam.endTime,     // 👈 NEW
+      startTime: exam.startTime,
+      endTime: exam.endTime,
       courseName: exam.courseId?.name || "",
       subjectName: exam.subjectId?.name || "",
+      isReattempt: !!approvedReattempt,
       questions: safeQuestions,
     });
   } catch (err) {
@@ -2046,7 +2062,12 @@ router.get("/user/exams/:id", authMiddleware, async (req, res) => {
   }
 });
 
-// ---------- USER: SUBMIT EXAM ----------
+
+// -------------------------------------------------------------------------
+// 2) REPLACE:  router.post("/user/exams/:id/submit", ...)      (USER: SUBMIT EXAM)
+//    - The approved request is NOT deleted any more, it is marked used = true
+//    - The old result is replaced only after the new one is ready
+// -------------------------------------------------------------------------
 router.post("/user/exams/:id/submit", authMiddleware, async (req, res) => {
   try {
     if (req.user.role !== "user") {
@@ -2061,38 +2082,31 @@ router.post("/user/exams/:id/submit", authMiddleware, async (req, res) => {
     const exam = await Exam.findById(req.params.id).populate("questionIds");
     if (!exam) return res.status(404).json({ message: "Exam not found" });
 
-    // 🚀 BUG FIX: First check whether a result already exists
     const existingResult = await ExamResult.findOne({
       userId: req.user.userId,
       examId: exam._id,
     });
 
-    if (existingResult) {
-      // If a result exists, check whether the retake has been approved
-      const approvedReattempt = await ReattemptRequest.findOne({
+    const approvedReattempt = await ReattemptRequest.findOne({
+      userId: req.user.userId,
+      examId: exam._id,
+      status: "approved",
+      used: { $ne: true },
+    });
+
+    // Already submitted and no usable reattempt -> block
+    if (existingResult && !approvedReattempt) {
+      const usedReattempt = await ReattemptRequest.findOne({
         userId: req.user.userId,
         examId: exam._id,
         status: "approved",
+        used: true,
       });
 
-      if (!approvedReattempt) {
-        // If it has not been approved, block the duplicate submission
-        return res.status(403).json({ 
-          message: "You have already submitted this exam."
-        });
-      }
-
-      // If approved, delete the previous result for the retake
-      await ExamResult.findOneAndDelete({
-        userId: req.user.userId,
-        examId: exam._id,
-      });
-
-      // The approved request has been used; delete it
-      await ReattemptRequest.findOneAndDelete({
-        userId: req.user.userId,
-        examId: exam._id,
-        status: "approved",
+      return res.status(403).json({
+        message: usedReattempt
+          ? "Your one reattempt for this exam has been used."
+          : "You have already submitted this exam.",
       });
     }
 
@@ -2150,6 +2164,11 @@ router.post("/user/exams/:id/submit", authMiddleware, async (req, res) => {
       status = percentage >= (exam.passPercentage || 50) ? "Pass" : "Fail";
     }
 
+    // Reattempt: replace the previous result with the new one
+    if (existingResult && approvedReattempt) {
+      await ExamResult.findByIdAndDelete(existingResult._id);
+    }
+
     const result = await ExamResult.create({
       userId: req.user.userId,
       examId: exam._id,
@@ -2166,6 +2185,14 @@ router.post("/user/exams/:id/submit", authMiddleware, async (req, res) => {
       status,
     });
 
+    // Mark the reattempt as used (kept in DB so a 2nd reattempt is blocked)
+    if (approvedReattempt) {
+      approvedReattempt.used = true;
+      approvedReattempt.usedAt = new Date();
+      approvedReattempt.resultId = result._id;
+      await approvedReattempt.save();
+    }
+
     const populated = await ExamResult.findById(result._id)
       .populate("userId", "nameEnglish rollNumber mobileNumber")
       .populate("courseId", "name")
@@ -2180,6 +2207,7 @@ router.post("/user/exams/:id/submit", authMiddleware, async (req, res) => {
     res.status(500).json({ message: "Server error", error: err.message });
   }
 });
+
 
 // =========================================================
 //              USER RESULTS + DASHBOARD STATS
@@ -2206,35 +2234,49 @@ router.get("/user/exams", authMiddleware, async (req, res) => {
     const requests = await ReattemptRequest.find({
       userId: req.user.userId,
       status: { $in: ["pending", "approved"] },
-    }).select("examId status");
+    }).select("examId status used");
 
+    // requestMap  -> pending / approved (unused) requests
+    // usedMap     -> exams whose one reattempt is already consumed
     const requestMap = {};
+    const usedMap = {};
     requests.forEach((r) => {
-      requestMap[r.examId.toString()] = r.status;
+      const key = r.examId.toString();
+      if (r.status === "approved" && r.used) {
+        usedMap[key] = true;
+      } else {
+        requestMap[key] = r.status;
+      }
     });
 
-    const now = new Date(); // 👈 NEW
+    const now = new Date();
 
     const formatted = exams.map((e, idx) => {
       const examIdStr = e._id.toString();
       const attempted = attemptedExamIds.includes(examIdStr);
       const requestStatus = requestMap[examIdStr] || null;
+      const reattemptUsed = !!usedMap[examIdStr];
 
-      // 👇 NEW: Fallback for older exams
+      // Fallback for older exams
       const startTime = e.startTime ? new Date(e.startTime) : new Date(0);
-      const endTime = e.endTime ? new Date(e.endTime) : new Date(8640000000000000);
+      const endTime = e.endTime
+        ? new Date(e.endTime)
+        : new Date(8640000000000000);
 
       let canAttempt = true;
-      let statusMessage = "available"; // 👈 NEW
+      let statusMessage = "available";
 
-      // 👇 NEW: Check the time first
-      if (now < startTime) {
+      if (requestStatus === "approved") {
+        // Approved reattempt bypasses the time window
+        canAttempt = true;
+        statusMessage = "available";
+      } else if (now < startTime) {
         canAttempt = false;
         statusMessage = "not_started";
       } else if (now > endTime) {
         canAttempt = false;
         statusMessage = "ended";
-      } else if (attempted && requestStatus !== "approved") {
+      } else if (attempted) {
         canAttempt = false;
         statusMessage = "attempted";
       }
@@ -2249,12 +2291,13 @@ router.get("/user/exams", authMiddleware, async (req, res) => {
         questionCount: e.questionIds?.length || 0,
         courseName: e.courseId?.name || "",
         subjectName: e.subjectId?.name || "",
-        startTime: e.startTime, // 👈 NEW
-        endTime: e.endTime,     // 👈 NEW
+        startTime: e.startTime,
+        endTime: e.endTime,
         attempted,
         requestStatus,
+        reattemptUsed,
         canAttempt,
-        statusMessage,          // 👈 NEW
+        statusMessage,
       };
     });
 
@@ -2394,16 +2437,28 @@ router.post(
           .status(400)
           .json({ message: "You have not attempted this exam" });
 
-      // Pending request already?
-      const pending = await ReattemptRequest.findOne({
+      // Only one reattempt allowed: look for pending / approved (used or unused)
+      const active = await ReattemptRequest.findOne({
         userId: req.user.userId,
         examId,
-        status: "pending",
+        status: { $in: ["pending", "approved"] },
       });
-      if (pending)
-        return res
-          .status(400)
-          .json({ message: "Your request is already pending" });
+
+      if (active) {
+        if (active.status === "pending") {
+          return res
+            .status(400)
+            .json({ message: "Your request is already pending" });
+        }
+        if (active.used) {
+          return res.status(400).json({
+            message: "You have already used your one reattempt for this exam",
+          });
+        }
+        return res.status(400).json({
+          message: "Your reattempt is already approved. You can start it now.",
+        });
+      }
 
       const request = await ReattemptRequest.create({
         userId: req.user.userId,

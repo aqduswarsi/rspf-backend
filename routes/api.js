@@ -2521,6 +2521,30 @@ router.put(
       if (!["approved", "rejected"].includes(status))
         return res.status(400).json({ message: "Invalid status" });
 
+      const existingRequest = await ReattemptRequest.findById(req.params.id);
+      if (!existingRequest)
+        return res.status(404).json({ message: "Request not found" });
+
+      if (existingRequest.used && status !== existingRequest.status) {
+        return res.status(409).json({
+          message: "A used reattempt request cannot be changed",
+        });
+      }
+
+      if (status === "approved") {
+        const otherApprovedRequest = await ReattemptRequest.findOne({
+          _id: { $ne: existingRequest._id },
+          userId: existingRequest.userId,
+          examId: existingRequest.examId,
+          status: "approved",
+        });
+        if (otherApprovedRequest) {
+          return res.status(409).json({
+            message: "This user already has an approved reattempt",
+          });
+        }
+      }
+
       const request = await ReattemptRequest.findByIdAndUpdate(
         req.params.id,
         {

@@ -19,7 +19,7 @@ const bioDataSchema = new mongoose.Schema(
 
     // === 9-11. DATES ===
     dateOfBirth: String,
-    password: { type: String, default: "" }, // custom password (hashed), khaali = DOB use hoga
+    password: { type: String, default: "", select: false },
     dateOfEnlistment: String,
     dateOfAppointment: String,
 

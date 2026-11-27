@@ -1,0 +1,609 @@
+const express = require("express");
+const bcrypt = require("bcryptjs");
+const BioData = require("../../models/BioData");
+const Event = require("../../models/Event");
+const News = require("../../models/News");
+const Gallery = require("../../models/Gallery");
+const GalleryFolder = require("../../models/GalleryFolder");
+const SupportTicket = require("../../models/SupportTicket");
+const CourseProforma = require("../../models/CourseProforma");
+const Certificate = require("../../models/Certificate");
+const TrainingCertificate = require("../../models/TrainingCertificate");
+const Feedback = require("../../models/Feedback");
+const { computeAverage, getAdminFeedbackPayload } = require("../shared/feedback");
+const { isValidPassword } = require("../../utils/passwordPolicy");
+
+const router = express.Router();
+
+router.get("/users/unverified", async (req, res) => {
+  try {
+    const data = await BioData.find({ status: "unverified" }).sort({
+      createdAt: -1,
+    });
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.get("/users/verified", async (req, res) => {
+  try {
+    const data = await BioData.find({ status: "verified" }).sort({
+      createdAt: -1,
+    });
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.get("/users/:id", async (req, res) => {
+  try {
+    const data = await BioData.findById(req.params.id);
+    if (!data) return res.status(404).json({ message: "Not found" });
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.put("/users/:id", async (req, res) => {
+  try {
+    const updates = { ...req.body };
+    if (updates.password !== undefined) {
+      if (!isValidPassword(updates.password)) {
+        return res.status(400).json({
+          message: "Password must be at least 12 characters and no more than 72 UTF-8 bytes",
+        });
+      }
+      updates.password = await bcrypt.hash(updates.password, 12);
+    }
+
+    const data = await BioData.findByIdAndUpdate(req.params.id, updates, {
+      new: true,
+      runValidators: true,
+    });
+    if (!data) return res.status(404).json({ message: "Not found" });
+    res.json({ message: "Updated ✅", data });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.patch("/users/:id/accept", async (req, res) => {
+  try {
+    const data = await BioData.findByIdAndUpdate(
+      req.params.id,
+      {
+        status: "verified",
+        verifiedBy: req.user.email,
+        verifiedAt: new Date(),
+      },
+      { new: true },
+    );
+    if (!data) return res.status(404).json({ message: "Not found" });
+    res.json({ message: "User accepted ✅", data });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.patch("/users/:id/block", async (req, res) => {
+  try {
+    const data = await BioData.findByIdAndUpdate(
+      req.params.id,
+      { status: "blocked" },
+      { new: true },
+    );
+    if (!data) return res.status(404).json({ message: "Not found" });
+    res.json({ message: "User blocked", data });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.delete("/users/:id", async (req, res) => {
+  try {
+    await BioData.findByIdAndDelete(req.params.id);
+    res.json({ message: "Deleted successfully" });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.put("/events/:id", async (req, res) => {
+  try {
+    const event = await Event.findByIdAndUpdate(req.params.id, req.body, {
+      new: true,
+    });
+    if (!event) return res.status(404).json({ message: "Event not found" });
+    res.json({ message: "Event updated ✅", data: event });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.delete("/events/:id", async (req, res) => {
+  try {
+    await Event.findByIdAndDelete(req.params.id);
+    res.json({ message: "Event deleted ✅" });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.put("/news/:id", async (req, res) => {
+  try {
+    const news = await News.findByIdAndUpdate(req.params.id, req.body, {
+      new: true,
+    });
+    if (!news) return res.status(404).json({ message: "News not found" });
+    res.json({ message: "News updated ✅", data: news });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.delete("/news/:id", async (req, res) => {
+  try {
+    await News.findByIdAndDelete(req.params.id);
+    res.json({ message: "News deleted ✅" });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.put("/gallery/folders/:id", async (req, res) => {
+  try {
+    const folder = await GalleryFolder.findById(req.params.id);
+    if (!folder) return res.status(404).json({ message: "Folder not found" });
+
+    const previousName = folder.name;
+    if (req.body.name !== undefined) {
+      const name = String(req.body.name).trim();
+      if (!name) return res.status(400).json({ message: "Folder name is required" });
+      const duplicate = await GalleryFolder.findOne({
+        _id: { $ne: folder._id },
+        name: { $regex: `^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, $options: "i" },
+      });
+      if (duplicate) return res.status(409).json({ message: "A folder with this name already exists" });
+      folder.name = name;
+    }
+    if (req.body.description !== undefined) {
+      folder.description = String(req.body.description).trim();
+    }
+    if (req.body.isPublished !== undefined) {
+      folder.isPublished = Boolean(req.body.isPublished);
+    }
+
+    if (folder.name !== previousName) {
+      await Gallery.updateMany({ category: previousName }, { $set: { category: folder.name } });
+    }
+    await folder.save();
+    res.json({ message: "Folder updated", data: folder });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to update folder", error: err.message });
+  }
+});
+
+router.delete("/gallery/folders/:id", async (req, res) => {
+  try {
+    const folder = await GalleryFolder.findById(req.params.id);
+    if (!folder) return res.status(404).json({ message: "Folder not found" });
+    const result = await Gallery.deleteMany({ category: folder.name });
+    await folder.deleteOne();
+    res.json({ message: "Folder and its images deleted", deletedImages: result.deletedCount });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to delete folder", error: err.message });
+  }
+});
+
+router.get("/support/tickets", async (req, res) => {
+  try {
+    const { status, userId } = req.query;
+
+    const filter = {};
+    if (status) filter.status = status;
+    if (userId) filter.userId = userId;
+
+    const tickets = await SupportTicket.find(filter)
+      .populate("userId", "nameEnglish rollNumber mobileNumber")
+      .sort({ createdAt: -1 });
+
+    res.json(tickets);
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.put("/support/tickets/:id", async (req, res) => {
+  try {
+    const { answer } = req.body;
+
+    if (!answer || !answer.trim()) {
+      return res.status(400).json({ message: "Answer is required" });
+    }
+
+    const ticket = await SupportTicket.findByIdAndUpdate(
+      req.params.id,
+      {
+        answer: answer.trim(),
+        status: "answered",
+        repliedBy: req.user.email || "admin",
+        repliedAt: new Date(),
+      },
+      { new: true }
+    ).populate("userId", "nameEnglish rollNumber mobileNumber");
+
+    if (!ticket) return res.status(404).json({ message: "Ticket not found" });
+
+    res.json({ message: "Ticket replied ✅", data: ticket });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.delete("/support/tickets/:id", async (req, res) => {
+  try {
+    const ticket = await SupportTicket.findByIdAndDelete(req.params.id);
+    if (!ticket) return res.status(404).json({ message: "Ticket not found" });
+    res.json({ message: "Ticket deleted ✅" });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.post("/course-proforma", async (req, res) => {
+  try {
+    const data = await CourseProforma.create({
+      ...req.body,
+      createdBy: req.user.email || "admin",
+    });
+    res.status(201).json({
+      message: "Record created successfully",
+      data,
+    });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.get("/course-proforma", async (req, res) => {
+  try {
+    const records = await CourseProforma.find().sort({ createdAt: -1 });
+    res.json(records);
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.get("/course-proforma/:id", async (req, res) => {
+  try {
+    const record = await CourseProforma.findById(req.params.id);
+    if (!record) return res.status(404).json({ message: "Not found" });
+    res.json(record);
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.put("/course-proforma/:id", async (req, res) => {
+  try {
+    const record = await CourseProforma.findByIdAndUpdate(
+      req.params.id,
+      req.body,
+      { new: true, runValidators: true }
+    );
+    if (!record) return res.status(404).json({ message: "Not found" });
+    res.json({ message: "Record updated successfully", data: record });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.delete("/course-proforma/:id", async (req, res) => {
+  try {
+    const record = await CourseProforma.findByIdAndDelete(req.params.id);
+    if (!record) return res.status(404).json({ message: "Not found" });
+    res.json({ message: "Record deleted successfully" });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.post("/certificates", async (req, res) => {
+  try {
+    const cert = await Certificate.create({
+      ...req.body,
+      createdBy: req.user.email || "admin",
+    });
+    res.status(201).json({ message: "Certificate created successfully", data: cert });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.get("/certificates", async (req, res) => {
+  try {
+    const certs = await Certificate.find().sort({ createdAt: -1 });
+    res.json(certs);
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.get("/certificates/:id", async (req, res) => {
+  try {
+    const cert = await Certificate.findById(req.params.id);
+    if (!cert) return res.status(404).json({ message: "Not found" });
+    res.json(cert);
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.delete("/certificates/:id", async (req, res) => {
+  try {
+    const cert = await Certificate.findByIdAndDelete(req.params.id);
+    if (!cert) return res.status(404).json({ message: "Not found" });
+    res.json({ message: "Certificate deleted successfully" });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.post("/training-certificates", async (req, res) => {
+  try {
+    const cert = await TrainingCertificate.create({
+      ...req.body,
+      createdBy: req.user.email || "admin",
+    });
+    res.status(201).json({
+      message: "Training certificate created successfully",
+      data: cert,
+    });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.get("/training-certificates", async (req, res) => {
+  try {
+    const certs = await TrainingCertificate.find().sort({ createdAt: -1 });
+    res.json(certs);
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.get("/training-certificates/:id", async (req, res) => {
+  try {
+    const cert = await TrainingCertificate.findById(req.params.id);
+    if (!cert) return res.status(404).json({ message: "Not found" });
+    res.json(cert);
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.delete("/training-certificates/:id", async (req, res) => {
+  try {
+    const cert = await TrainingCertificate.findByIdAndDelete(req.params.id);
+    if (!cert) return res.status(404).json({ message: "Not found" });
+    res.json({ message: "Training certificate deleted successfully" });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.post("/translate", async (req, res) => {
+  try {
+    const { text, target = "hi" } = req.body;
+
+    if (!text || !text.trim()) {
+      return res.status(400).json({ message: "Text is required" });
+    }
+
+    // MyMemory API — free, no key
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
+      text.trim()
+    )}&langpair=en|${target}`;
+
+    const response = await fetch(url);
+    const data = await response.json();
+
+    if (
+      !data.responseData ||
+      !data.responseData.translatedText ||
+      data.responseStatus !== 200
+    ) {
+      return res.status(500).json({ message: "Translation failed" });
+    }
+
+    res.json({ translated: data.responseData.translatedText });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.post("/training-certificates/bulk", async (req, res) => {
+  try {
+    const { certificates, watermark, signatures } = req.body;
+
+    if (!Array.isArray(certificates) || certificates.length === 0) {
+      return res.status(400).json({ message: "Certificates array required" });
+    }
+
+    // Apply the shared watermark and signatures to all certificates
+    const commonWatermark = watermark || "";
+    const commonSignatures = Array.isArray(signatures) ? signatures : [];
+
+    const created = [];
+    const failed = [];
+
+    for (let i = 0; i < certificates.length; i++) {
+      const cert = certificates[i];
+      try {
+        if (!cert.traineeName || !cert.trainingCourse) {
+          failed.push({ row: i + 1, error: "Missing trainee name or course" });
+          continue;
+        }
+
+        const doc = await TrainingCertificate.create({
+          ...cert,
+          watermark: commonWatermark,
+          signatures: commonSignatures,
+          createdBy: req.user.email || "admin",
+        });
+        created.push(doc);
+      } catch (err) {
+        failed.push({ row: i + 1, error: err.message });
+      }
+    }
+
+    res.status(201).json({
+      message: `${created.length} certificates created${
+        failed.length ? `, ${failed.length} failed` : ""
+      }`,
+      created: created.length,
+      failed,
+      data: created,
+    });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.post("/certificates/bulk", async (req, res) => {
+  try {
+    const { certificates, watermark, signatures } = req.body;
+
+    if (!Array.isArray(certificates) || certificates.length === 0) {
+      return res.status(400).json({ message: "Certificates array required" });
+    }
+
+    const commonWatermark = watermark || "";
+    const commonSignatures = Array.isArray(signatures) ? signatures : [];
+
+    const created = [];
+    const failed = [];
+
+    for (let i = 0; i < certificates.length; i++) {
+      const cert = certificates[i];
+      try {
+        // Only name and certificateId are required
+        if (!cert.name || !cert.certificateId) {
+          failed.push({ row: i + 1, error: "Missing name or certificate ID" });
+          continue;
+        }
+
+        const doc = await Certificate.create({
+          ...cert,
+          score: Number(cert.score) || 0, // 👈 Default to 0 when empty
+          grade: cert.grade || "", // 👈 Default to an empty string when empty
+          quizName: cert.quizName || "", // 👈 Default to an empty string when empty
+          watermark: commonWatermark,
+          signatures: commonSignatures,
+          createdBy: req.user.email || "admin",
+        });
+        created.push(doc);
+      } catch (err) {
+        failed.push({ row: i + 1, error: err.message });
+      }
+    }
+
+    res.status(201).json({
+      message: `${created.length} certificates created${
+        failed.length ? `, ${failed.length} failed` : ""
+      }`,
+      created: created.length,
+      failed,
+      data: created,
+    });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.post(
+  "/feedback",
+  async (req, res) => {
+    try {
+      const payload = getAdminFeedbackPayload(req.body);
+      const data = await Feedback.create({
+        ...payload,
+        averageRating: computeAverage(payload),
+        createdBy: req.user.email || "admin",
+      });
+      res.status(201).json({ message: "Feedback submitted successfully", data });
+    } catch (err) {
+      res.status(500).json({ message: "Server error", error: err.message });
+    }
+  }
+);
+
+router.get(
+  "/feedback",
+  async (req, res) => {
+    try {
+      const data = await Feedback.find().sort({ createdAt: -1 });
+      res.json(data);
+    } catch (err) {
+      res.status(500).json({ message: "Server error", error: err.message });
+    }
+  }
+);
+
+router.get(
+  "/feedback/:id",
+  async (req, res) => {
+    try {
+      const data = await Feedback.findById(req.params.id);
+      if (!data) return res.status(404).json({ message: "Not found" });
+      res.json(data);
+    } catch (err) {
+      res.status(500).json({ message: "Server error", error: err.message });
+    }
+  }
+);
+
+router.put(
+  "/feedback/:id",
+  async (req, res) => {
+    try {
+      const payload = getAdminFeedbackPayload(req.body);
+      const existing = await Feedback.findById(req.params.id);
+      if (!existing) return res.status(404).json({ message: "Not found" });
+      const avg = computeAverage({ ...existing.toObject(), ...payload });
+      const data = await Feedback.findByIdAndUpdate(
+        req.params.id,
+        {
+          ...payload,
+          averageRating: avg,
+          adminReviewed: true,
+          adminReviewedBy: req.user.email || "admin",
+          adminReviewedAt: new Date(),
+        },
+        { new: true, runValidators: true }
+      );
+      res.json({ message: "Feedback updated", data });
+    } catch (err) {
+      res.status(500).json({ message: "Server error", error: err.message });
+    }
+  }
+);
+
+router.delete(
+  "/feedback/:id",
+  async (req, res) => {
+    try {
+      const data = await Feedback.findByIdAndDelete(req.params.id);
+      if (!data) return res.status(404).json({ message: "Not found" });
+      res.json({ message: "Feedback deleted" });
+    } catch (err) {
+      res.status(500).json({ message: "Server error", error: err.message });
+    }
+  }
+);
+
+module.exports = router;

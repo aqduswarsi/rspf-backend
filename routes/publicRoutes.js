@@ -1,0 +1,367 @@
+const express = require("express");
+const bcrypt = require("bcryptjs");
+const { rateLimit } = require("express-rate-limit");
+const jwt = require("jsonwebtoken");
+const Admin = require("../models/Admin");
+const BioData = require("../models/BioData");
+const Event = require("../models/Event");
+const News = require("../models/News");
+const Course = require("../models/Course");
+const Subject = require("../models/Subject");
+const Lesson = require("../models/Lesson");
+const Question = require("../models/Question");
+const ContactDetails = require("../models/ContactDetails");
+const { isValidPassword } = require("../utils/passwordPolicy");
+const getJwtSecret = require("../utils/jwtSecret");
+
+const router = express.Router();
+
+// Limiter 1: per IP, any outcome (stops one machine hammering many accounts)
+const loginIpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: "Too many login attempts. Try again in 15 minutes." },
+});
+
+// Limiter 2: per phone number, FAILED attempts only (stops DOB guessing)
+const loginPhoneLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  skipSuccessfulRequests: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `phone:${String(req.body?.phone || "").trim()}`,
+  message: { message: "Too many failed attempts. Try again in 15 minutes." },
+});
+
+// Admin login: failed attempts only, per IP
+const adminLoginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  skipSuccessfulRequests: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: "Too many failed attempts. Try again in 15 minutes." },
+});
+
+router.post("/admin/login", adminLoginLimiter, async (req, res) => {
+  try {
+    const { email, password } = req.body;
+
+    if (
+      typeof email !== "string" ||
+      !email.trim() ||
+      typeof password !== "string" ||
+      !password
+    ) {
+      return res.status(400).json({ message: "Email and password required" });
+    }
+    if (Buffer.byteLength(password, "utf8") > 72) {
+      return res.status(400).json({ message: "Invalid credentials" });
+    }
+
+    const admin = await Admin.findOne({
+      email: email.trim().toLowerCase(),
+    }).select("+password");
+    if (!admin) return res.status(400).json({ message: "Invalid credentials" });
+
+    if (admin.isActive === false) {
+      return res.status(403).json({ message: "Account disabled" });
+    }
+
+    const match = await bcrypt.compare(password, admin.password);
+    if (!match) return res.status(400).json({ message: "Invalid credentials" });
+
+    admin.lastLogin = new Date();
+    admin.lastLoginIP = req.ip || "";
+    await admin.save();
+
+    const token = jwt.sign(
+      { userId: admin._id, email: admin.email, role: admin.role },
+      getJwtSecret(),
+      { expiresIn: "7d" },
+    );
+
+    res.json({
+      message: "Admin login successful ✅",
+      token,
+      admin: {
+        id: admin._id,
+        name: admin.name,
+        email: admin.email,
+        role: admin.role,
+        phone: admin.phone || "",
+        designation: admin.designation || "",
+        profilePic: admin.profilePic || "",
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+// ---------- USER LOGIN (Phone + custom password, or DOB fallback) ----------
+router.post(
+  "/user/login",
+  loginIpLimiter,
+  loginPhoneLimiter,
+  async (req, res) => {
+    try {
+      const { phone, password } = req.body;
+
+      if (
+        typeof phone !== "string" ||
+        !phone.trim() ||
+        typeof password !== "string" ||
+        !password
+      ) {
+        return res.status(400).json({ message: "Phone and password required" });
+      }
+      if (Buffer.byteLength(password, "utf8") > 72) {
+        return res.status(400).json({ message: "Invalid credentials" });
+      }
+
+      const user = await BioData.findOne({ mobileNumber: phone.trim() }).select(
+        "+password",
+      );
+      if (!user) {
+        return res.status(400).json({ message: "Invalid credentials" });
+      }
+
+      // Password check: custom password, or DOB (ddmmyyyy) fallback
+      let passwordOk = false;
+
+      if (user.password && user.password.length > 0) {
+        passwordOk = await bcrypt.compare(password, user.password);
+      } else {
+        // DOB is stored as YYYY-MM-DD, password is DDMMYYYY
+        const parts = String(user.dateOfBirth || "").split("-");
+        const expected =
+          parts.length === 3 ? `${parts[2]}${parts[1]}${parts[0]}` : "";
+        passwordOk = expected !== "" && password === expected;
+      }
+
+      if (!passwordOk) {
+        return res.status(400).json({ message: "Invalid credentials" });
+      }
+
+      // Status checks only AFTER the password is correct
+      if (user.status === "blocked") {
+        return res
+          .status(403)
+          .json({ message: "Account blocked. Contact admin." });
+      }
+
+      if (user.status !== "verified") {
+        return res.status(403).json({ message: "Account not verified yet." });
+      }
+
+      const token = jwt.sign(
+        {
+          userId: user._id,
+          phone: user.mobileNumber,
+          name: user.nameEnglish,
+          role: "user",
+        },
+        getJwtSecret(),
+        { expiresIn: "30d" },
+      );
+
+      res.json({
+        message: "Login successful ✅",
+        token,
+        user: {
+          id: user._id,
+          name: user.nameEnglish,
+          phone: user.mobileNumber,
+          email: user.email,
+          rank: user.rank,
+          zone: user.zone,
+          status: user.status,
+          photo: user.photo,
+        },
+      });
+    } catch (err) {
+      res.status(500).json({ message: "Server error" });
+    }
+  },
+);
+
+router.get("/events", async (req, res) => {
+  try {
+    const events = await Event.find().sort({ createdAt: -1 });
+    res.json(events);
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.get("/news", async (req, res) => {
+  try {
+    const newsList = await News.find().sort({ createdAt: -1 });
+    res.json(newsList);
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.post("/public/register", async (req, res) => {
+  try {
+    const { nameEnglish, mobileNumber, declarationAccepted, password } =
+      req.body;
+
+    // Basic validation
+    if (
+      typeof nameEnglish !== "string" ||
+      !nameEnglish.trim() ||
+      typeof mobileNumber !== "string" ||
+      !mobileNumber.trim()
+    ) {
+      return res.status(400).json({
+        message: "Name and Mobile Number are required",
+      });
+    }
+
+    if (!declarationAccepted) {
+      return res.status(400).json({
+        message: "Please accept the Declaration",
+      });
+    }
+
+    if (password !== undefined && !isValidPassword(password)) {
+      return res.status(400).json({
+        message:
+          "Password must be at least 12 characters and no more than 72 UTF-8 bytes",
+      });
+    }
+
+    // Check duplicate mobile
+    const normalizedMobileNumber = mobileNumber.trim();
+    const existing = await BioData.findOne({
+      mobileNumber: normalizedMobileNumber,
+    });
+    if (existing) {
+      return res.status(400).json({
+        message: "This mobile number is already registered",
+      });
+    }
+
+    // Create with status unverified
+    const bioData = await BioData.create({
+      ...req.body,
+      mobileNumber: normalizedMobileNumber,
+      password: password ? await bcrypt.hash(password, 12) : "",
+      status: "unverified",
+    });
+
+    res.status(201).json({
+      message: "Registration successful! Please wait for admin verification.",
+      data: {
+        id: bioData._id,
+        nameEnglish: bioData.nameEnglish,
+        mobileNumber: bioData.mobileNumber,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.get("/education/courses", async (req, res) => {
+  try {
+    const courses = await Course.find().sort({ createdAt: -1 });
+    res.json(courses);
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.get("/education/subjects", async (req, res) => {
+  try {
+    const { courseId } = req.query;
+
+    const filter = {};
+    if (courseId) filter.courseId = courseId;
+
+    const subjects = await Subject.find(filter)
+      .populate("courseId", "name")
+      .sort({ createdAt: -1 });
+
+    res.json(subjects);
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.get("/education/lessons", async (req, res) => {
+  try {
+    const { courseId, subjectId } = req.query;
+
+    const filter = {};
+    if (courseId) filter.courseId = courseId;
+    if (subjectId) filter.subjectId = subjectId;
+
+    const lessons = await Lesson.find(filter)
+      .populate("courseId", "name")
+      .populate("subjectId", "name")
+      .sort({ createdAt: -1 });
+
+    res.json(lessons);
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.get("/education/exam/questions", async (req, res) => {
+  try {
+    const { courseId, subjectId, type } = req.query;
+
+    const filter = {};
+    if (courseId) filter.courseId = courseId;
+    if (subjectId) filter.subjectId = subjectId;
+    if (type) filter.type = type;
+
+    const questions = await Question.find(filter)
+      .select("-correctAnswer")
+      .populate("courseId", "name")
+      .populate("subjectId", "name")
+      .sort({ createdAt: -1 });
+
+    res.json(questions);
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.get("/education/exam/questions/:id", async (req, res) => {
+  try {
+    const question = await Question.findById(req.params.id)
+      .select("-correctAnswer")
+      .populate("courseId", "name")
+      .populate("subjectId", "name");
+
+    if (!question) {
+      return res.status(404).json({ message: "Question not found" });
+    }
+
+    res.json(question);
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.get("/contact/details", async (req, res) => {
+  try {
+    let contact = await ContactDetails.findOne();
+    if (!contact) {
+      contact = { phone: "", email: "", address: "", whatsapp: "" };
+    }
+    res.json(contact);
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+module.exports = router;

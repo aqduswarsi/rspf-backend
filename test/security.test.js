@@ -1,0 +1,474 @@
+process.env.JWT_SECRET = "test-secret-with-more-than-thirty-two-bytes";
+
+const assert = require("node:assert/strict");
+const { once } = require("node:events");
+const bcrypt = require("bcryptjs");
+const express = require("express");
+const jwt = require("jsonwebtoken");
+const test = require("node:test");
+
+const Admin = require("../models/Admin");
+const BioData = require("../models/BioData");
+const Course = require("../models/Course");
+const ExamResult = require("../models/ExamResult");
+const Question = require("../models/Question");
+const Subject = require("../models/Subject");
+const apiRoutes = require("../routes/api");
+const authMiddleware = require("../middleware/authMiddleware");
+const { isValidPassword } = require("../utils/passwordPolicy");
+
+const startServer = async (t, trustProxy = false) => {
+  const app = express();
+  if (trustProxy) app.set("trust proxy", trustProxy);
+  app.use(express.json());
+  app.use("/api", apiRoutes);
+
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  return `http://127.0.0.1:${server.address().port}`;
+};
+
+const tokenFor = (userId, role) =>
+  jwt.sign({ userId, role }, process.env.JWT_SECRET, { expiresIn: "1h" });
+
+test("admin registration and admin resources reject unauthenticated or user callers", async (t) => {
+  const baseUrl = await startServer(t);
+
+  const registration = await fetch(`${baseUrl}/api/admin/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      name: "Attacker",
+      email: "attacker@example.test",
+      password: "a-very-long-test-password",
+    }),
+  });
+  assert.equal(registration.status, 401);
+
+  const adminList = await fetch(`${baseUrl}/api/admin/all`, {
+    headers: { authorization: `Bearer ${tokenFor("user-id", "user")}` },
+  });
+  assert.equal(adminList.status, 403);
+});
+
+test("JWT authentication fails closed when the configured secret is weak", () => {
+  const originalSecret = process.env.JWT_SECRET;
+  process.env.JWT_SECRET = "too-short";
+  const response = {
+    statusCode: 200,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(body) {
+      this.body = body;
+      return this;
+    },
+  };
+
+  try {
+    authMiddleware({ header: () => "Bearer token" }, response, () => {
+      assert.fail("authentication must not continue with a weak secret");
+    });
+  } finally {
+    process.env.JWT_SECRET = originalSecret;
+  }
+
+  assert.equal(response.statusCode, 503);
+});
+
+test("public question listing explicitly excludes answer keys", async (t) => {
+  const originalFind = Question.find;
+  let answerKeyExcluded = false;
+  Question.find = () => {
+    const query = {
+      select(selection) {
+        answerKeyExcluded = selection === "-correctAnswer";
+        return this;
+      },
+      populate() {
+        return this;
+      },
+      sort() {
+        const questions = [
+          { _id: "question-id", question: "Question?", correctAnswer: "A" },
+        ];
+        return Promise.resolve(
+          answerKeyExcluded
+            ? questions.map(({ correctAnswer, ...question }) => question)
+            : questions,
+        );
+      },
+    };
+    return query;
+  };
+  t.after(() => {
+    Question.find = originalFind;
+  });
+
+  const baseUrl = await startServer(t);
+  const response = await fetch(`${baseUrl}/api/education/exam/questions`);
+  const questions = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(answerKeyExcluded, true);
+  assert.equal("correctAnswer" in questions[0], false);
+});
+
+test("admin authorization uses the active database role", async (t) => {
+  const originalFindById = Admin.findById;
+  Admin.findById = () => ({
+    select: async () => ({
+      role: "superadmin",
+      isActive: true,
+      email: "root@example.test",
+    }),
+  });
+  t.after(() => {
+    Admin.findById = originalFindById;
+  });
+
+  const req = { user: { userId: "admin-id", role: "admin" } };
+  let nextCalled = false;
+  await authMiddleware.adminOnly(req, {}, () => {
+    nextCalled = true;
+  });
+
+  assert.equal(nextCalled, true);
+  assert.equal(req.user.role, "superadmin");
+  assert.equal(req.user.email, "root@example.test");
+});
+
+test("user authorization rejects accounts that are not verified", async (t) => {
+  const originalFindById = BioData.findById;
+  BioData.findById = () => ({
+    select: async () => ({ status: "blocked" }),
+  });
+  t.after(() => {
+    BioData.findById = originalFindById;
+  });
+
+  const req = { user: { userId: "user-id", role: "user" } };
+  const response = {
+    statusCode: 200,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(body) {
+      this.body = body;
+      return this;
+    },
+  };
+  let nextCalled = false;
+  await authMiddleware.userOnly(req, response, () => {
+    nextCalled = true;
+  });
+
+  assert.equal(response.statusCode, 403);
+  assert.equal(nextCalled, false);
+});
+
+test("static admin user-list routes retain precedence over the id route", async (t) => {
+  const originalAdminFindById = Admin.findById;
+  const originalBioFind = BioData.find;
+  Admin.findById = () => ({
+    select: async () => ({
+      role: "admin",
+      isActive: true,
+      email: "admin@example.test",
+    }),
+  });
+  BioData.find = () => ({
+    sort: async () => [{ _id: "pending-user", status: "unverified" }],
+  });
+  t.after(() => {
+    Admin.findById = originalAdminFindById;
+    BioData.find = originalBioFind;
+  });
+
+  const baseUrl = await startServer(t);
+  const response = await fetch(`${baseUrl}/api/users/unverified`, {
+    headers: { authorization: `Bearer ${tokenFor("admin-id", "admin")}` },
+  });
+  const users = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(users[0].status, "unverified");
+});
+
+// DOB login is an accepted risk (see SECURITY-REVIEW.md, finding #5).
+// DOB is stored as YYYY-MM-DD and entered as DDMMYYYY.
+test("accounts without a custom password can log in with date of birth (DDMMYYYY)", async (t) => {
+  const originalFindOne = BioData.findOne;
+  let selectedPassword = false;
+  BioData.findOne = () => ({
+    select: async (selection) => {
+      selectedPassword = selection === "+password";
+      return {
+        _id: "user-id",
+        mobileNumber: "9999999991",
+        nameEnglish: "DOB User",
+        status: "verified",
+        dateOfBirth: "1990-01-01",
+        password: "",
+      };
+    },
+  });
+  t.after(() => {
+    BioData.findOne = originalFindOne;
+  });
+
+  const baseUrl = await startServer(t, 1);
+  const response = await fetch(`${baseUrl}/api/user/login`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-forwarded-for": "198.51.100.30",
+    },
+    body: JSON.stringify({ phone: "9999999991", password: "01011990" }),
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(typeof body.token, "string");
+  assert.equal(body.user.phone, "9999999991");
+  assert.equal(selectedPassword, true);
+});
+
+test("a wrong date of birth is rejected with the generic error", async (t) => {
+  const originalFindOne = BioData.findOne;
+  BioData.findOne = () => ({
+    select: async () => ({
+      _id: "user-id",
+      mobileNumber: "9999999992",
+      nameEnglish: "DOB User",
+      status: "verified",
+      dateOfBirth: "1990-01-01",
+      password: "",
+    }),
+  });
+  t.after(() => {
+    BioData.findOne = originalFindOne;
+  });
+
+  const baseUrl = await startServer(t, 1);
+  const response = await fetch(`${baseUrl}/api/user/login`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-forwarded-for": "198.51.100.31",
+    },
+    body: JSON.stringify({ phone: "9999999992", password: "02021990" }),
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 400);
+  assert.deepEqual(body, { message: "Invalid credentials" });
+});
+
+test("a custom password disables the date-of-birth fallback", async (t) => {
+  const originalFindOne = BioData.findOne;
+  const passwordHash = await bcrypt.hash("valid-custom-password", 4);
+  BioData.findOne = () => ({
+    select: async () => ({
+      _id: "user-id",
+      mobileNumber: "9999999993",
+      nameEnglish: "Custom User",
+      status: "verified",
+      dateOfBirth: "1990-01-01",
+      password: passwordHash,
+    }),
+  });
+  t.after(() => {
+    BioData.findOne = originalFindOne;
+  });
+
+  const baseUrl = await startServer(t, 1);
+  const response = await fetch(`${baseUrl}/api/user/login`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-forwarded-for": "198.51.100.32",
+    },
+    body: JSON.stringify({ phone: "9999999993", password: "01011990" }),
+  });
+
+  assert.equal(response.status, 400);
+});
+
+test("user login returns the same generic error for an unknown phone and wrong password", async (t) => {
+  const originalFindOne = BioData.findOne;
+  const passwordHash = await bcrypt.hash("valid-custom-password", 4);
+  let selectedPassword = false;
+  BioData.findOne = ({ mobileNumber }) => ({
+    select: async (selection) => {
+      selectedPassword = selectedPassword || selection === "+password";
+      return mobileNumber === "1234567890"
+        ? {
+            _id: "user-id",
+            mobileNumber,
+            nameEnglish: "Test User",
+            status: "verified",
+            password: passwordHash,
+          }
+        : null;
+    },
+  });
+  t.after(() => {
+    BioData.findOne = originalFindOne;
+  });
+
+  const baseUrl = await startServer(t, 1);
+  const login = (phone, ip) =>
+    fetch(`${baseUrl}/api/user/login`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-forwarded-for": ip,
+      },
+      body: JSON.stringify({ phone, password: "incorrect-password" }),
+    });
+  const unknownPhone = await login("0000000000", "198.51.100.10");
+  const wrongPassword = await login("1234567890", "198.51.100.11");
+  const unknownBody = await unknownPhone.json();
+  const wrongPasswordBody = await wrongPassword.json();
+
+  assert.equal(unknownPhone.status, 400);
+  assert.equal(wrongPassword.status, 400);
+  assert.deepEqual(unknownBody, wrongPasswordBody);
+  assert.deepEqual(unknownBody, { message: "Invalid credentials" });
+  assert.equal(selectedPassword, true);
+});
+
+test("user login limits each phone number to five failed attempts per fifteen minutes", async (t) => {
+  const originalFindOne = BioData.findOne;
+  BioData.findOne = () => ({
+    select: async () => null,
+  });
+  t.after(() => {
+    BioData.findOne = originalFindOne;
+  });
+
+  const baseUrl = await startServer(t, 1);
+  const attempt = (ip) =>
+    fetch(`${baseUrl}/api/user/login`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-forwarded-for": ip,
+      },
+      body: JSON.stringify({ phone: "5555555555", password: "wrong-password" }),
+    });
+
+  for (let count = 0; count < 5; count += 1) {
+    assert.equal((await attempt("198.51.100.40")).status, 400);
+  }
+
+  // Sixth failed attempt for the same phone is blocked, even from a new IP.
+  const limitedResponse = await attempt("198.51.100.41");
+  assert.equal(limitedResponse.status, 429);
+});
+
+test("legacy exam submission binds result ownership to the authenticated user", async (t) => {
+  const originals = {
+    bioFindById: BioData.findById,
+    courseFindById: Course.findById,
+    subjectFindById: Subject.findById,
+    questionFind: Question.find,
+    resultCreate: ExamResult.create,
+    resultFindById: ExamResult.findById,
+  };
+  const userId = "authenticated-user-id";
+  const createdResults = [];
+
+  BioData.findById = () => {
+    const query = {
+      select() {
+        return this;
+      },
+      then(resolve, reject) {
+        return Promise.resolve({
+          _id: userId,
+          status: "verified",
+          mobileNumber: "1234567890",
+          email: "user@example.test",
+          nameEnglish: "Test User",
+        }).then(resolve, reject);
+      },
+    };
+    return query;
+  };
+  Course.findById = async () => ({ _id: "course-id" });
+  Subject.findById = async () => ({ _id: "subject-id", courseId: "course-id" });
+  Question.find = async () => [
+    {
+      _id: "question-id",
+      question: "Question?",
+      type: "MCQ",
+      correctAnswer: "A",
+    },
+  ];
+  ExamResult.create = async (data) => {
+    createdResults.push(data);
+    return { _id: "result-id" };
+  };
+  ExamResult.findById = () => {
+    const result = {
+      _id: "result-id",
+      answers: [{ questionId: "question-id", correctAnswer: "A" }],
+      toObject() {
+        return {
+          _id: this._id,
+          answers: this.answers.map((answer) => ({ ...answer })),
+        };
+      },
+    };
+    return {
+      populate() {
+        return this;
+      },
+      then(resolve, reject) {
+        return Promise.resolve(result).then(resolve, reject);
+      },
+    };
+  };
+  t.after(() => {
+    BioData.findById = originals.bioFindById;
+    Course.findById = originals.courseFindById;
+    Subject.findById = originals.subjectFindById;
+    Question.find = originals.questionFind;
+    ExamResult.create = originals.resultCreate;
+    ExamResult.findById = originals.resultFindById;
+  });
+
+  const baseUrl = await startServer(t);
+  const response = await fetch(`${baseUrl}/api/education/exam/submit`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${tokenFor(userId, "user")}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      userId: "attacker-selected-user-id",
+      courseId: "course-id",
+      subjectId: "subject-id",
+      answers: [{ questionId: "question-id", userAnswer: "A" }],
+    }),
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 201);
+  assert.equal(createdResults[0].userId, userId);
+  assert.equal("correctAnswer" in body.data.answers[0], false);
+});
+
+test("password policy enforces minimum length and bcrypt byte limit", () => {
+  assert.equal(isValidPassword("long-enough-passphrase"), true);
+  assert.equal(isValidPassword("short"), false);
+  assert.equal(isValidPassword("é".repeat(37)), false);
+  assert.equal(Admin.schema.path("password").options.select, false);
+  assert.equal(BioData.schema.path("password").options.select, false);
+});

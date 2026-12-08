@@ -271,6 +271,12 @@ router.put(
         });
       }
 
+      if (existingRequest.status !== "pending") {
+        return res.status(409).json({
+          message: "This reattempt request has already been decided",
+        });
+      }
+
       if (status === "approved") {
         const otherApprovedRequest = await ReattemptRequest.findOne({
           _id: { $ne: existingRequest._id },

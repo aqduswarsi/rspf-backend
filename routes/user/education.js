@@ -410,18 +410,22 @@ router.get("/user/exams", async (req, res) => {
 
     const requests = await ReattemptRequest.find({
       userId: req.user.userId,
-      status: { $in: ["pending", "approved"] },
+      status: { $in: ["pending", "approved", "rejected"] },
     }).select("examId status used");
 
-    // requestMap  -> pending / approved (unused) requests
+    // requestMap  -> the highest-priority request state for each exam
     // usedMap     -> exams whose one reattempt is already consumed
     const requestMap = {};
     const usedMap = {};
+    const requestPriority = { approved: 1, pending: 2, rejected: 3 };
     requests.forEach((r) => {
       const key = r.examId.toString();
       if (r.status === "approved" && r.used) {
         usedMap[key] = true;
-      } else {
+      } else if (
+        !requestMap[key] ||
+        requestPriority[r.status] > requestPriority[requestMap[key]]
+      ) {
         requestMap[key] = r.status;
       }
     });
@@ -565,26 +569,37 @@ router.post(
           .status(400)
           .json({ message: "You have not attempted this exam" });
 
-      // Only one reattempt allowed: look for pending / approved (used or unused)
-      const active = await ReattemptRequest.findOne({
+      // A request is final for this user and exam, including rejected requests.
+      const previousRequests = await ReattemptRequest.find({
         userId: req.user.userId,
         examId,
-        status: { $in: ["pending", "approved"] },
-      });
+      })
+        .select("status used")
+        .sort({ createdAt: 1 });
 
-      if (active) {
-        if (active.status === "pending") {
+      if (previousRequests.length > 0) {
+        if (previousRequests.some((request) => request.status === "pending")) {
           return res
             .status(400)
             .json({ message: "Your request is already pending" });
         }
-        if (active.used) {
+        if (
+          previousRequests.some(
+            (request) => request.status === "approved" && request.used,
+          )
+        ) {
           return res.status(400).json({
             message: "You have already used your one reattempt for this exam",
           });
         }
+        if (previousRequests.some((request) => request.status === "approved")) {
+          return res.status(400).json({
+            message: "Your reattempt is already approved. You can start it now.",
+          });
+        }
         return res.status(400).json({
-          message: "Your reattempt is already approved. You can start it now.",
+          message:
+            "Your reattempt request was rejected. You cannot request another reattempt for this exam.",
         });
       }
 

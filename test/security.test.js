@@ -10,8 +10,10 @@ const test = require("node:test");
 const Admin = require("../models/Admin");
 const BioData = require("../models/BioData");
 const Course = require("../models/Course");
+const Exam = require("../models/Exam");
 const ExamResult = require("../models/ExamResult");
 const Question = require("../models/Question");
+const ReattemptRequest = require("../models/ReattemptRequest");
 const Subject = require("../models/Subject");
 const apiRoutes = require("../routes/api");
 const authMiddleware = require("../middleware/authMiddleware");
@@ -32,6 +34,149 @@ const startServer = async (t, trustProxy = false) => {
 
 const tokenFor = (userId, role) =>
   jwt.sign({ userId, role }, process.env.JWT_SECRET, { expiresIn: "1h" });
+
+test("a rejected reattempt request prevents a second request for the same exam", async (t) => {
+  const originals = {
+    bioFindById: BioData.findById,
+    resultFindOne: ExamResult.findOne,
+    requestFind: ReattemptRequest.find,
+    requestCreate: ReattemptRequest.create,
+  };
+  BioData.findById = () => ({
+    select: async () => ({ status: "verified" }),
+  });
+  ExamResult.findOne = async () => ({ _id: "result-id" });
+  ReattemptRequest.find = () => ({
+    select() {
+      return this;
+    },
+    sort: async () => [{ status: "rejected", used: false }],
+  });
+  ReattemptRequest.create = async () => {
+    assert.fail("a rejected request must not be recreated");
+  };
+  t.after(() => {
+    BioData.findById = originals.bioFindById;
+    ExamResult.findOne = originals.resultFindOne;
+    ReattemptRequest.find = originals.requestFind;
+    ReattemptRequest.create = originals.requestCreate;
+  });
+
+  const baseUrl = await startServer(t);
+  const response = await fetch(
+    `${baseUrl}/api/user/exams/exam-id/reattempt-request`,
+    {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${tokenFor("user-id", "user")}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ reason: "Please allow one more attempt" }),
+    },
+  );
+  const body = await response.json();
+
+  assert.equal(response.status, 400);
+  assert.match(body.message, /rejected.*cannot request another/i);
+});
+
+test("the exam list retains rejected reattempt status", async (t) => {
+  const originals = {
+    bioFindById: BioData.findById,
+    examFind: Exam.find,
+    resultFind: ExamResult.find,
+    requestFind: ReattemptRequest.find,
+  };
+  BioData.findById = () => ({
+    select: async () => ({ status: "verified" }),
+  });
+  Exam.find = () => ({
+    populate() {
+      return this;
+    },
+    sort: async () => [
+      {
+        _id: "exam-id",
+        startTime: new Date(Date.now() - 60_000),
+        endTime: new Date(Date.now() + 60_000),
+        questionIds: [],
+      },
+    ],
+  });
+  ExamResult.find = () => ({
+    select: async () => [{ examId: "exam-id" }],
+  });
+  ReattemptRequest.find = () => ({
+    select: async () => [
+      { examId: "exam-id", status: "approved", used: false },
+      { examId: "exam-id", status: "rejected", used: false },
+    ],
+  });
+  t.after(() => {
+    BioData.findById = originals.bioFindById;
+    Exam.find = originals.examFind;
+    ExamResult.find = originals.resultFind;
+    ReattemptRequest.find = originals.requestFind;
+  });
+
+  const baseUrl = await startServer(t);
+  const response = await fetch(`${baseUrl}/api/user/exams`, {
+    headers: {
+      authorization: `Bearer ${tokenFor("user-id", "user")}`,
+    },
+  });
+  const exams = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(exams[0].requestStatus, "rejected");
+  assert.equal(exams[0].attempted, true);
+  assert.equal(exams[0].canAttempt, false);
+});
+
+test("admin cannot change a reattempt request after it was rejected", async (t) => {
+  const originals = {
+    adminFindById: Admin.findById,
+    requestFindById: ReattemptRequest.findById,
+    requestFindByIdAndUpdate: ReattemptRequest.findByIdAndUpdate,
+  };
+  let updateCalled = false;
+  Admin.findById = () => ({
+    select: async () => ({
+      role: "admin",
+      isActive: true,
+      email: "admin@example.test",
+    }),
+  });
+  ReattemptRequest.findById = async () => ({
+    _id: "request-id",
+    status: "rejected",
+    used: false,
+  });
+  ReattemptRequest.findByIdAndUpdate = async () => {
+    updateCalled = true;
+  };
+  t.after(() => {
+    Admin.findById = originals.adminFindById;
+    ReattemptRequest.findById = originals.requestFindById;
+    ReattemptRequest.findByIdAndUpdate = originals.requestFindByIdAndUpdate;
+  });
+
+  const baseUrl = await startServer(t);
+  const response = await fetch(
+    `${baseUrl}/api/admin/reattempt-requests/request-id`,
+    {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${tokenFor("admin-id", "admin")}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ status: "approved" }),
+    },
+  );
+
+  assert.equal(response.status, 409);
+  assert.equal(updateCalled, false);
+});
 
 test("admin registration and admin resources reject unauthenticated or user callers", async (t) => {
   const baseUrl = await startServer(t);

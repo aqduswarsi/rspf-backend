@@ -38,7 +38,7 @@ router.post("/news", async (req, res) => {
 
 router.get("/gallery/folders", async (req, res) => {
   try {
-    const categories = await Gallery.distinct("category");
+    const categories = await Gallery.distinct("category", { deletedAt: null });
     const folderNames = [...new Set(["General", ...categories.filter(Boolean)])];
     await GalleryFolder.bulkWrite(
       folderNames.map((name) => ({
@@ -49,7 +49,9 @@ router.get("/gallery/folders", async (req, res) => {
         },
       })),
     );
-    const folders = await GalleryFolder.find().sort({ name: 1 });
+    const folders = await GalleryFolder.find({ deletedAt: null }).sort({
+      name: 1,
+    });
     res.json(folders);
   } catch (err) {
     res.status(500).json({ message: "Failed to load gallery folders", error: err.message });
@@ -78,7 +80,10 @@ router.post("/gallery/folders", async (req, res) => {
 router.post("/gallery", async (req, res) => {
   try {
     const category = String(req.body.category || "General").trim();
-    const folder = await GalleryFolder.findOne({ name: category });
+    const folder = await GalleryFolder.findOne({
+      name: category,
+      deletedAt: null,
+    });
     if (!folder) return res.status(400).json({ message: "Select a valid gallery folder" });
     const gallery = await Gallery.create({
       image: req.body.image,
@@ -98,10 +103,56 @@ router.post("/gallery", async (req, res) => {
 
 router.get("/gallery", async (req, res) => {
   try {
-    const gallery = await Gallery.find().sort({ createdAt: -1 });
+    const gallery = await Gallery.find({ deletedAt: null }).sort({
+      createdAt: -1,
+    });
     res.json(gallery);
   } catch (err) {
     res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.get("/gallery/bin", async (req, res) => {
+  try {
+    const [images, folders] = await Promise.all([
+      Gallery.find({
+        deletedAt: { $ne: null },
+        deletedByFolder: null,
+      }).sort({ deletedAt: -1 }),
+      GalleryFolder.find({ deletedAt: { $ne: null } }).sort({
+        deletedAt: -1,
+      }),
+    ]);
+    res.json({ images, folders });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to load gallery bin", error: err.message });
+  }
+});
+
+router.patch("/gallery/:id/restore", async (req, res) => {
+  try {
+    const image = await Gallery.findOne({
+      _id: req.params.id,
+      deletedAt: { $ne: null },
+      deletedByFolder: null,
+    });
+    if (!image) return res.status(404).json({ message: "Image not found in Bin" });
+
+    const activeFolder = await GalleryFolder.findOne({
+      name: image.category,
+      deletedAt: null,
+    });
+    if (!activeFolder) {
+      return res.status(409).json({
+        message: "Restore the image's folder before restoring this image",
+      });
+    }
+
+    image.deletedAt = null;
+    await image.save();
+    res.json({ message: "Image restored", data: image });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to restore image", error: err.message });
   }
 });
 
@@ -113,14 +164,18 @@ router.put("/gallery/:id", async (req, res) => {
     }
     if (req.body.category !== undefined) {
       const category = String(req.body.category).trim();
-      const folder = await GalleryFolder.findOne({ name: category });
+      const folder = await GalleryFolder.findOne({
+        name: category,
+        deletedAt: null,
+      });
       if (!folder) return res.status(400).json({ message: "Select a valid gallery folder" });
       updates.category = folder.name;
     }
-    const gallery = await Gallery.findByIdAndUpdate(req.params.id, updates, {
-      new: true,
-      runValidators: true,
-    });
+    const gallery = await Gallery.findOneAndUpdate(
+      { _id: req.params.id, deletedAt: null },
+      updates,
+      { new: true, runValidators: true },
+    );
     if (!gallery) return res.status(404).json({ message: "Image not found" });
     res.json({ message: "Image updated ✅", data: gallery });
   } catch (err) {
@@ -130,8 +185,13 @@ router.put("/gallery/:id", async (req, res) => {
 
 router.delete("/gallery/:id", async (req, res) => {
   try {
-    await Gallery.findByIdAndDelete(req.params.id);
-    res.json({ message: "Image deleted ✅" });
+    const image = await Gallery.findOneAndUpdate(
+      { _id: req.params.id, deletedAt: null },
+      { $set: { deletedAt: new Date(), deletedByFolder: null } },
+      { new: true },
+    );
+    if (!image) return res.status(404).json({ message: "Image not found" });
+    res.json({ message: "Image moved to Bin", data: image });
   } catch (err) {
     res.status(500).json({ message: "Server error", error: err.message });
   }

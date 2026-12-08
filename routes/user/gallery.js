@@ -9,7 +9,9 @@ router.get("/user/gallery", async (req, res) => {
     if (req.user.role !== "user") {
       return res.status(403).json({ message: "User access only" });
     }
-    const folders = await GalleryFolder.find().select("name description isPublished");
+    const folders = await GalleryFolder.find({ deletedAt: null }).select(
+      "name description isPublished",
+    );
     const publishedFolderNames = folders
       .filter((folder) => folder.isPublished)
       .map((folder) => folder.name);
@@ -17,6 +19,7 @@ router.get("/user/gallery", async (req, res) => {
       folders.map((folder) => [folder.name, folder.description]),
     );
     const gallery = await Gallery.find({
+      deletedAt: null,
       $or: [
         { isPublished: true },
         { category: { $in: publishedFolderNames } },

@@ -155,7 +155,10 @@ router.delete("/news/:id", async (req, res) => {
 
 router.put("/gallery/folders/:id", async (req, res) => {
   try {
-    const folder = await GalleryFolder.findById(req.params.id);
+    const folder = await GalleryFolder.findOne({
+      _id: req.params.id,
+      deletedAt: null,
+    });
     if (!folder) return res.status(404).json({ message: "Folder not found" });
 
     const previousName = folder.name;
@@ -188,13 +191,49 @@ router.put("/gallery/folders/:id", async (req, res) => {
 
 router.delete("/gallery/folders/:id", async (req, res) => {
   try {
-    const folder = await GalleryFolder.findById(req.params.id);
+    const folder = await GalleryFolder.findOne({
+      _id: req.params.id,
+      deletedAt: null,
+    });
     if (!folder) return res.status(404).json({ message: "Folder not found" });
-    const result = await Gallery.deleteMany({ category: folder.name });
-    await folder.deleteOne();
-    res.json({ message: "Folder and its images deleted", deletedImages: result.deletedCount });
+    const deletedAt = new Date();
+    const result = await Gallery.updateMany(
+      { category: folder.name, deletedAt: null },
+      { $set: { deletedAt, deletedByFolder: folder._id } },
+    );
+    folder.deletedAt = deletedAt;
+    await folder.save();
+    res.json({
+      message: "Folder and its images moved to Bin",
+      deletedImages: result.modifiedCount,
+    });
   } catch (err) {
     res.status(500).json({ message: "Failed to delete folder", error: err.message });
+  }
+});
+
+router.patch("/gallery/folders/:id/restore", async (req, res) => {
+  try {
+    const folder = await GalleryFolder.findOne({
+      _id: req.params.id,
+      deletedAt: { $ne: null },
+    });
+    if (!folder) return res.status(404).json({ message: "Folder not found in Bin" });
+
+    folder.deletedAt = null;
+    await folder.save();
+    const restoredImages = await Gallery.updateMany(
+      { deletedByFolder: folder._id, deletedAt: { $ne: null } },
+      { $set: { deletedAt: null, deletedByFolder: null } },
+    );
+
+    res.json({
+      message: "Folder and its images restored",
+      data: folder,
+      restoredImages: restoredImages.modifiedCount,
+    });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to restore folder", error: err.message });
   }
 });
 

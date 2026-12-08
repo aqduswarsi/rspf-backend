@@ -237,6 +237,37 @@ router.patch("/gallery/folders/:id/restore", async (req, res) => {
   }
 });
 
+router.delete("/gallery/folders/:id/permanent", async (req, res) => {
+  try {
+    const folder = await GalleryFolder.findOne({
+      _id: req.params.id,
+      deletedAt: { $ne: null },
+    });
+    if (!folder) {
+      return res.status(404).json({ message: "Folder not found in Bin" });
+    }
+
+    const deletedImages = await Gallery.deleteMany({
+      deletedByFolder: folder._id,
+      deletedAt: { $ne: null },
+    });
+    await GalleryFolder.findOneAndDelete({
+      _id: folder._id,
+      deletedAt: { $ne: null },
+    });
+
+    res.json({
+      message: "Folder and its photos permanently deleted",
+      deletedImages: deletedImages.deletedCount,
+    });
+  } catch (err) {
+    res.status(500).json({
+      message: "Failed to permanently delete folder",
+      error: err.message,
+    });
+  }
+});
+
 router.get("/support/tickets", async (req, res) => {
   try {
     const { status, userId } = req.query;

@@ -117,13 +117,27 @@ router.get("/gallery/bin", async (req, res) => {
     const [images, folders] = await Promise.all([
       Gallery.find({
         deletedAt: { $ne: null },
-        deletedByFolder: null,
       }).sort({ deletedAt: -1 }),
       GalleryFolder.find({ deletedAt: { $ne: null } }).sort({
         deletedAt: -1,
       }),
     ]);
-    res.json({ images, folders });
+    const foldersWithImages = folders.map((folder) => {
+      const folderData =
+        typeof folder.toObject === "function" ? folder.toObject() : folder;
+      return {
+        ...folderData,
+        images: images.filter(
+          (image) =>
+            image.deletedByFolder &&
+            String(image.deletedByFolder) === String(folder._id),
+        ),
+      };
+    });
+    res.json({
+      images: images.filter((image) => !image.deletedByFolder),
+      folders: foldersWithImages,
+    });
   } catch (err) {
     res.status(500).json({ message: "Failed to load gallery bin", error: err.message });
   }
@@ -153,6 +167,25 @@ router.patch("/gallery/:id/restore", async (req, res) => {
     res.json({ message: "Image restored", data: image });
   } catch (err) {
     res.status(500).json({ message: "Failed to restore image", error: err.message });
+  }
+});
+
+router.delete("/gallery/:id/permanent", async (req, res) => {
+  try {
+    const image = await Gallery.findOneAndDelete({
+      _id: req.params.id,
+      deletedAt: { $ne: null },
+      deletedByFolder: null,
+    });
+    if (!image) {
+      return res.status(404).json({ message: "Photo not found in Bin" });
+    }
+    res.json({ message: "Photo permanently deleted" });
+  } catch (err) {
+    res.status(500).json({
+      message: "Failed to permanently delete photo",
+      error: err.message,
+    });
   }
 });
 

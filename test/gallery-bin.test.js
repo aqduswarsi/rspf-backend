@@ -93,9 +93,11 @@ test("gallery Bin returns deleted images and folders", async (t) => {
     sort: async () => {
       assert.deepEqual(filter, {
         deletedAt: { $ne: null },
-        deletedByFolder: null,
       });
-      return [{ _id: "deleted-image" }];
+      return [
+        { _id: "deleted-image", deletedByFolder: null },
+        { _id: "folder-image", deletedByFolder: "deleted-folder" },
+      ];
     },
   });
   GalleryFolder.find = (filter) => ({
@@ -118,6 +120,79 @@ test("gallery Bin returns deleted images and folders", async (t) => {
   assert.equal(response.status, 200);
   assert.equal(body.images[0]._id, "deleted-image");
   assert.equal(body.folders[0]._id, "deleted-folder");
+  assert.equal(body.folders[0].images[0]._id, "folder-image");
+});
+
+test("permanently deleting a Bin image only deletes a standalone deleted image", async (t) => {
+  mockAdminAuth(t);
+  const originalFindOneAndDelete = Gallery.findOneAndDelete;
+  let capturedFilter;
+  Gallery.findOneAndDelete = async (filter) => {
+    capturedFilter = filter;
+    return { _id: "deleted-image" };
+  };
+  t.after(() => {
+    Gallery.findOneAndDelete = originalFindOneAndDelete;
+  });
+
+  const baseUrl = await startServer(t);
+  const response = await fetch(
+    `${baseUrl}/api/gallery/deleted-image/permanent`,
+    { method: "DELETE", headers: adminHeaders() },
+  );
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.message, "Photo permanently deleted");
+  assert.deepEqual(capturedFilter, {
+    _id: "deleted-image",
+    deletedAt: { $ne: null },
+    deletedByFolder: null,
+  });
+});
+
+test("permanently deleting a Bin folder also deletes its deleted photos", async (t) => {
+  mockAdminAuth(t);
+  const originals = {
+    folderFindOne: GalleryFolder.findOne,
+    imageDeleteMany: Gallery.deleteMany,
+    folderFindOneAndDelete: GalleryFolder.findOneAndDelete,
+  };
+  const folder = { _id: "deleted-folder", deletedAt: new Date() };
+  let imageFilter;
+  let folderDeleteFilter;
+  GalleryFolder.findOne = async () => folder;
+  Gallery.deleteMany = async (filter) => {
+    imageFilter = filter;
+    return { deletedCount: 2 };
+  };
+  GalleryFolder.findOneAndDelete = async (filter) => {
+    folderDeleteFilter = filter;
+    return folder;
+  };
+  t.after(() => {
+    GalleryFolder.findOne = originals.folderFindOne;
+    Gallery.deleteMany = originals.imageDeleteMany;
+    GalleryFolder.findOneAndDelete = originals.folderFindOneAndDelete;
+  });
+
+  const baseUrl = await startServer(t);
+  const response = await fetch(
+    `${baseUrl}/api/gallery/folders/deleted-folder/permanent`,
+    { method: "DELETE", headers: adminHeaders() },
+  );
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.deletedImages, 2);
+  assert.deepEqual(imageFilter, {
+    deletedByFolder: folder._id,
+    deletedAt: { $ne: null },
+  });
+  assert.deepEqual(folderDeleteFilter, {
+    _id: folder._id,
+    deletedAt: { $ne: null },
+  });
 });
 
 test("deleting a gallery folder moves its active images into Bin with it", async (t) => {

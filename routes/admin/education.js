@@ -4,6 +4,8 @@ const Subject = require("../../models/Subject");
 const Question = require("../../models/Question");
 const ExamResult = require("../../models/ExamResult");
 const Exam = require("../../models/Exam");
+const TrainingClass = require("../../models/TrainingClass");
+const { validateClassId } = require("../../utils/trainingClassValidation");
 
 const router = express.Router();
 
@@ -27,13 +29,14 @@ router.post("/education/exam/questions", async (req, res) => {
 
     const validTypes = ["MCQ", "Fill in the Blank", "True / False", "Written"];
     if (!type || !validTypes.includes(type)) {
-      return res.status(400).json({ message: "Valid question type is required" });
+      return res
+        .status(400)
+        .json({ message: "Valid question type is required" });
     }
 
     if (!courseId) {
       return res.status(400).json({ message: "Course is required" });
     }
-
     if (!subjectId) {
       return res.status(400).json({ message: "Subject is required" });
     }
@@ -75,9 +78,7 @@ router.post("/education/exam/questions", async (req, res) => {
       finalAnswer = correctAnswer.trim();
     } else if (type === "Fill in the Blank") {
       if (!correctAnswer || !correctAnswer.trim()) {
-        return res
-          .status(400)
-          .json({ message: "Correct answer is required" });
+        return res.status(400).json({ message: "Correct answer is required" });
       }
       finalAnswer = correctAnswer.trim();
     } else if (type === "True / False") {
@@ -128,20 +129,24 @@ router.put("/education/exam/questions/:id", async (req, res) => {
       subjectId,
     } = req.body;
 
-   const updateData = {};
-   if (question !== undefined) updateData.question = question.trim();
-   if (questionHindi !== undefined)
-     updateData.questionHindi = questionHindi.trim();
-   if (type !== undefined) updateData.type = type;
-   if (options !== undefined) updateData.options = options;
-   if (optionsHindi !== undefined) updateData.optionsHindi = optionsHindi;
-   if (correctAnswer !== undefined) updateData.correctAnswer = correctAnswer;
-   if (courseId !== undefined) updateData.courseId = courseId;
-   if (subjectId !== undefined) updateData.subjectId = subjectId;
+    const updateData = {};
+    if (question !== undefined) updateData.question = question.trim();
+    if (questionHindi !== undefined)
+      updateData.questionHindi = questionHindi.trim();
+    if (type !== undefined) updateData.type = type;
+    if (options !== undefined) updateData.options = options;
+    if (optionsHindi !== undefined) updateData.optionsHindi = optionsHindi;
+    if (correctAnswer !== undefined) updateData.correctAnswer = correctAnswer;
+    if (courseId !== undefined) updateData.courseId = courseId;
+    if (subjectId !== undefined) updateData.subjectId = subjectId;
 
-    const updated = await Question.findByIdAndUpdate(req.params.id, updateData, {
-      new: true,
-    })
+    const updated = await Question.findByIdAndUpdate(
+      req.params.id,
+      updateData,
+      {
+        new: true,
+      },
+    )
       .populate("courseId", "name")
       .populate("subjectId", "name");
 
@@ -155,20 +160,17 @@ router.put("/education/exam/questions/:id", async (req, res) => {
   }
 });
 
-router.delete(
-  "/education/exam/questions/:id",
-  async (req, res) => {
-    try {
-      const question = await Question.findByIdAndDelete(req.params.id);
-      if (!question) {
-        return res.status(404).json({ message: "Question not found" });
-      }
-      res.json({ message: "Question deleted ✅" });
-    } catch (err) {
-      res.status(500).json({ message: "Server error", error: err.message });
+router.delete("/education/exam/questions/:id", async (req, res) => {
+  try {
+    const question = await Question.findByIdAndDelete(req.params.id);
+    if (!question) {
+      return res.status(404).json({ message: "Question not found" });
     }
+    res.json({ message: "Question deleted ✅" });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
   }
-);
+});
 
 router.get("/education/exam/results", async (req, res) => {
   try {
@@ -182,7 +184,10 @@ router.get("/education/exam/results", async (req, res) => {
     if (isPrinted !== undefined) filter.isPrinted = isPrinted === "true";
 
     const results = await ExamResult.find(filter)
-      .populate("userId", "nameEnglish rollNumber mobileNumber presentAddress category")
+      .populate(
+        "userId",
+        "nameEnglish rollNumber mobileNumber presentAddress category",
+      )
       .populate("courseId", "name")
       .populate("subjectId", "name")
       .sort({ createdAt: -1 });
@@ -196,7 +201,10 @@ router.get("/education/exam/results", async (req, res) => {
 router.get("/education/exam/results/:id", async (req, res) => {
   try {
     const result = await ExamResult.findById(req.params.id)
-      .populate("userId", "nameEnglish rollNumber mobileNumber presentAddress category")
+      .populate(
+        "userId",
+        "nameEnglish rollNumber mobileNumber presentAddress category",
+      )
       .populate("courseId", "name")
       .populate("subjectId", "name");
 
@@ -218,7 +226,7 @@ router.put("/education/exam/results/:id", async (req, res) => {
     if (Array.isArray(answers)) {
       for (const updated of answers) {
         const existing = result.answers.find(
-          (a) => a.questionId.toString() === updated.questionId
+          (a) => a.questionId.toString() === updated.questionId,
         );
         if (existing && existing.type === "Written") {
           existing.marks = updated.marks || 0;
@@ -229,9 +237,12 @@ router.put("/education/exam/results/:id", async (req, res) => {
     }
 
     // Recalculate
-    const totalScore = result.answers.reduce((sum, a) => sum + (a.marks || 0), 0);
+    const totalScore = result.answers.reduce(
+      (sum, a) => sum + (a.marks || 0),
+      0,
+    );
     const writtenPending = result.answers.filter(
-      (a) => a.type === "Written" && !a.reviewed
+      (a) => a.type === "Written" && !a.reviewed,
     ).length;
 
     result.totalScore = totalScore;
@@ -253,7 +264,10 @@ router.put("/education/exam/results/:id", async (req, res) => {
     await result.save();
 
     const populated = await ExamResult.findById(result._id)
-      .populate("userId", "nameEnglish rollNumber mobileNumber presentAddress category")
+      .populate(
+        "userId",
+        "nameEnglish rollNumber mobileNumber presentAddress category",
+      )
       .populate("courseId", "name")
       .populate("subjectId", "name");
 
@@ -276,9 +290,16 @@ router.delete("/education/exam/results/:id", async (req, res) => {
 router.post("/education/exams", async (req, res) => {
   try {
     const {
-      title, description, courseId, subjectId,
-      duration, passPercentage, questionIds,
-      startTime, endTime, // 👈 NEW
+      title,
+      description,
+      courseId,
+      classId,
+      subjectId,
+      duration,
+      passPercentage,
+      questionIds,
+      startTime,
+      endTime, // 👈 NEW
     } = req.body;
 
     if (!title || !title.trim()) {
@@ -287,43 +308,68 @@ router.post("/education/exams", async (req, res) => {
     if (!courseId) {
       return res.status(400).json({ message: "Course is required" });
     }
+    if (!classId) {
+      return res.status(400).json({ message: "Class is required" });
+    }
     if (!subjectId) {
       return res.status(400).json({ message: "Subject is required" });
     }
 
     // 👇 NEW: Time validation
     if (!startTime || !endTime) {
-      return res.status(400).json({ message: "Start time and End time are required" });
+      return res
+        .status(400)
+        .json({ message: "Start time and End time are required" });
     }
     if (new Date(startTime) >= new Date(endTime)) {
-      return res.status(400).json({ message: "End time must be after Start time" });
+      return res
+        .status(400)
+        .json({ message: "End time must be after Start time" });
     }
 
     const course = await Course.findById(courseId);
     if (!course) return res.status(404).json({ message: "Course not found" });
 
+    const classResult = await validateClassId(classId);
+    if (classResult.error) {
+      return res.status(400).json({ message: classResult.error });
+    }
+    if (
+      !(course.classIds || []).some(
+        (id) => id.toString() === classResult.classId.toString(),
+      )
+    ) {
+      return res
+        .status(400)
+        .json({ message: "Class does not belong to this course" });
+    }
+
     const subject = await Subject.findById(subjectId);
     if (!subject) return res.status(404).json({ message: "Subject not found" });
 
     if (subject.courseId.toString() !== courseId.toString()) {
-      return res.status(400).json({ message: "Subject does not belong to this course" });
+      return res
+        .status(400)
+        .json({ message: "Subject does not belong to this course" });
     }
 
     const exam = await Exam.create({
       title: title.trim(),
       description: description || "",
       courseId,
+      classId: classResult.classId,
       subjectId,
       duration: duration || 30,
       passPercentage: passPercentage || 50,
       questionIds: Array.isArray(questionIds) ? questionIds : [],
       startTime: new Date(startTime), // 👈 NEW
-      endTime: new Date(endTime),     // 👈 NEW
+      endTime: new Date(endTime), // 👈 NEW
       createdBy: req.user.email || "admin",
     });
 
     const populated = await Exam.findById(exam._id)
       .populate("courseId", "name")
+      .populate("classId", "name")
       .populate("subjectId", "name");
 
     res.status(201).json({
@@ -344,6 +390,7 @@ router.get("/education/exams", async (req, res) => {
 
     const exams = await Exam.find(filter)
       .populate("courseId", "name")
+      .populate("classId", "name")
       .populate("subjectId", "name")
       .sort({ createdAt: -1 });
 
@@ -363,6 +410,7 @@ router.get("/education/exams/:id", async (req, res) => {
   try {
     const exam = await Exam.findById(req.params.id)
       .populate("courseId", "name")
+      .populate("classId", "name")
       .populate("subjectId", "name")
       .populate("questionIds");
 
@@ -376,29 +424,62 @@ router.get("/education/exams/:id", async (req, res) => {
 router.put("/education/exams/:id", async (req, res) => {
   try {
     const {
-      title, description, duration, passPercentage, isActive,
-      startTime, endTime, // 👈 NEW
+      title,
+      description,
+      duration,
+      passPercentage,
+      isActive,
+      startTime,
+      endTime, // 👈 NEW
+      classId,
     } = req.body;
+
+    const existingExam = await Exam.findById(req.params.id);
+    if (!existingExam) {
+      return res.status(404).json({ message: "Exam not found" });
+    }
 
     const updateData = {};
     if (title !== undefined) updateData.title = title.trim();
     if (description !== undefined) updateData.description = description;
     if (duration !== undefined) updateData.duration = duration;
-    if (passPercentage !== undefined) updateData.passPercentage = passPercentage;
+    if (passPercentage !== undefined)
+      updateData.passPercentage = passPercentage;
     if (isActive !== undefined) updateData.isActive = isActive;
     if (startTime !== undefined) updateData.startTime = new Date(startTime); // 👈 NEW
-    if (endTime !== undefined) updateData.endTime = new Date(endTime);       // 👈 NEW
+    if (endTime !== undefined) updateData.endTime = new Date(endTime); // 👈 NEW
+    if (classId !== undefined) {
+      const classResult = await validateClassId(classId);
+      if (classResult.error) {
+        return res.status(400).json({ message: classResult.error });
+      }
+      const course = await Course.findById(existingExam.courseId);
+      if (!course) return res.status(404).json({ message: "Course not found" });
+      if (
+        !(course.classIds || []).some(
+          (id) => id.toString() === classResult.classId.toString(),
+        )
+      ) {
+        return res
+          .status(400)
+          .json({ message: "Class does not belong to this course" });
+      }
+      updateData.classId = classResult.classId;
+    }
 
     // 👇 NEW: Validate when both values are provided
     if (startTime && endTime && new Date(startTime) >= new Date(endTime)) {
-      return res.status(400).json({ message: "End time must be after Start time" });
+      return res
+        .status(400)
+        .json({ message: "End time must be after Start time" });
     }
 
-    const exam = await Exam.findByIdAndUpdate(req.params.id, updateData, { new: true })
+    const exam = await Exam.findByIdAndUpdate(req.params.id, updateData, {
+      new: true,
+    })
       .populate("courseId", "name")
+      .populate("classId", "name")
       .populate("subjectId", "name");
-
-    if (!exam) return res.status(404).json({ message: "Exam not found" });
     res.json({ message: "Exam updated ✅", data: exam });
   } catch (err) {
     res.status(500).json({ message: "Server error", error: err.message });
@@ -452,7 +533,7 @@ router.post("/education/exams/:id/questions", async (req, res) => {
     const updated = await Exam.findByIdAndUpdate(
       req.params.id,
       { questionIds },
-      { new: true }
+      { new: true },
     )
       .populate("courseId", "name")
       .populate("subjectId", "name")
@@ -464,6 +545,45 @@ router.post("/education/exams/:id/questions", async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+const sendClassError = (res, err) => {
+  if (err.code === 11000) {
+    return res.status(409).json({ message: "Ye class pehle se hai" });
+  }
+  res.status(400).json({ message: err.message });
+};
+
+router.get("/education/classes", async (req, res) => {
+  try {
+    res.json(await TrainingClass.find().sort({ name: 1 }));
+  } catch (err) {
+    sendClassError(res, err);
+  }
+});
+
+router.post("/education/classes", async (req, res) => {
+  try {
+    const doc = await TrainingClass.create({ name: req.body.name });
+    res.status(201).json(doc);
+  } catch (err) {
+    sendClassError(res, err);
+  }
+});
+
+router.put("/education/classes/:id", async (req, res) => {
+  try {
+    const doc = await TrainingClass.findById(req.params.id);
+    if (!doc) return res.status(404).json({ message: "Class nahi mili" });
+
+    const { name, isActive } = req.body;
+    if (name !== undefined) doc.name = name;
+    if (isActive !== undefined) doc.isActive = isActive;
+
+    res.json(await doc.save());
+  } catch (err) {
+    sendClassError(res, err);
   }
 });
 

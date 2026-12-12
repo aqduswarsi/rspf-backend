@@ -9,6 +9,11 @@ const examSchema = new mongoose.Schema(
       ref: "Course",
       required: true,
     },
+    classId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "TrainingClass",
+      required: true,
+    },
     subjectId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Subject",

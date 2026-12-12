@@ -8,6 +8,11 @@ const bioDataSchema = new mongoose.Schema(
     // === 1-2. IDENTITY ===
     rollNumber: String,
     rank: String,
+    classId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "TrainingClass",
+      default: null,
+    },
 
     // === 3-8. NAME & PARENTS ===
     nameEnglish: { type: String, required: true },

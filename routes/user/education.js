@@ -18,6 +18,12 @@ const hideAnswerKeys = (result) => {
   return data;
 };
 
+const courseHasClass = (course, classId) =>
+  Boolean(
+    classId &&
+      course?.classIds?.some((id) => id.toString() === classId.toString()),
+  );
+
 router.post(
   "/education/exam/submit",
   authMiddleware,
@@ -38,18 +44,33 @@ router.post(
     // Verify user
     const user = await BioData.findById(userId);
     if (!user) return res.status(404).json({ message: "User not found" });
+    if (!user.classId) {
+      return res.status(403).json({ message: "Your account has no assigned class" });
+    }
 
     // Verify course
     const course = await Course.findById(courseId);
     if (!course) return res.status(404).json({ message: "Course not found" });
+    if (!courseHasClass(course, user.classId)) {
+      return res.status(403).json({ message: "Course is not available to your class" });
+    }
 
     // Verify subject
     const subject = await Subject.findById(subjectId);
     if (!subject) return res.status(404).json({ message: "Subject not found" });
+    if (subject.courseId.toString() !== courseId.toString()) {
+      return res
+        .status(400)
+        .json({ message: "Subject does not belong to this course" });
+    }
 
     // Fetch all questions
     const questionIds = answers.map((a) => a.questionId);
-    const questions = await Question.find({ _id: { $in: questionIds } });
+    const questions = await Question.find({
+      _id: { $in: questionIds },
+      courseId,
+      subjectId,
+    });
 
     if (questions.length === 0) {
       return res.status(400).json({ message: "No valid questions found" });
@@ -161,12 +182,22 @@ router.get("/user/exams/:id", async (req, res) => {
       return res.status(403).json({ message: "Only users can access this" });
     }
 
-    const exam = await Exam.findById(req.params.id)
-      .populate("courseId", "name")
+    if (!req.user.classId) {
+      return res.status(403).json({ message: "Your account has no assigned class" });
+    }
+
+    const exam = await Exam.findOne({
+      _id: req.params.id,
+      classId: req.user.classId,
+    })
+      .populate("courseId", "name classIds")
       .populate("subjectId", "name")
       .populate("questionIds");
 
     if (!exam) return res.status(404).json({ message: "Exam not found" });
+    if (!courseHasClass(exam.courseId, req.user.classId)) {
+      return res.status(404).json({ message: "Exam not found" });
+    }
     if (!exam.isActive) return res.status(400).json({ message: "Exam is not active" });
 
     const existingResult = await ExamResult.findOne({
@@ -262,8 +293,20 @@ router.post("/user/exams/:id/submit", async (req, res) => {
       return res.status(400).json({ message: "Answers are required" });
     }
 
-    const exam = await Exam.findById(req.params.id).populate("questionIds");
+    if (!req.user.classId) {
+      return res.status(403).json({ message: "Your account has no assigned class" });
+    }
+
+    const exam = await Exam.findOne({
+      _id: req.params.id,
+      classId: req.user.classId,
+    })
+      .populate("courseId", "classIds")
+      .populate("questionIds");
     if (!exam) return res.status(404).json({ message: "Exam not found" });
+    if (!courseHasClass(exam.courseId, req.user.classId)) {
+      return res.status(404).json({ message: "Exam not found" });
+    }
 
     const existingResult = await ExamResult.findOne({
       userId: req.user.userId,
@@ -396,7 +439,12 @@ router.get("/user/exams", async (req, res) => {
     if (req.user.role !== "user")
       return res.status(403).json({ message: "Only users can access this" });
 
-    const exams = await Exam.find({ isActive: true })
+    if (!req.user.classId) return res.json([]);
+
+    const exams = await Exam.find({
+      isActive: true,
+      classId: req.user.classId,
+    })
       .populate("courseId", "name")
       .populate("subjectId", "name")
       .sort({ createdAt: -1 });
@@ -558,6 +606,17 @@ router.post(
         return res.status(400).json({ message: "Reason is required" });
 
       const examId = req.params.id;
+      if (!req.user.classId) {
+        return res.status(403).json({ message: "Your account has no assigned class" });
+      }
+
+      const exam = await Exam.findOne({
+        _id: examId,
+        classId: req.user.classId,
+      }).populate("courseId", "classIds");
+      if (!exam || !courseHasClass(exam.courseId, req.user.classId)) {
+        return res.status(404).json({ message: "Exam not found" });
+      }
 
       // Check user has attempted
       const existingResult = await ExamResult.findOne({

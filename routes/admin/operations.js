@@ -12,6 +12,7 @@ const TrainingCertificate = require("../../models/TrainingCertificate");
 const Feedback = require("../../models/Feedback");
 const { computeAverage, getAdminFeedbackPayload } = require("../shared/feedback");
 const { isValidPassword } = require("../../utils/passwordPolicy");
+const { validateClassId } = require("../../utils/trainingClassValidation");
 
 const router = express.Router();
 
@@ -50,6 +51,14 @@ router.get("/users/:id", async (req, res) => {
 router.put("/users/:id", async (req, res) => {
   try {
     const updates = { ...req.body };
+    if (updates.classId !== undefined) {
+      const classResult = await validateClassId(updates.classId, true);
+      if (classResult.error) {
+        return res.status(400).json({ message: classResult.error });
+      }
+      updates.classId = classResult.classId;
+    }
+
     if (updates.password !== undefined) {
       if (!isValidPassword(updates.password)) {
         return res.status(400).json({
@@ -72,13 +81,22 @@ router.put("/users/:id", async (req, res) => {
 
 router.patch("/users/:id/accept", async (req, res) => {
   try {
+    const updates = {
+      status: "verified",
+      verifiedBy: req.user.email,
+      verifiedAt: new Date(),
+    };
+    if (req.body.classId !== undefined) {
+      const classResult = await validateClassId(req.body.classId, true);
+      if (classResult.error) {
+        return res.status(400).json({ message: classResult.error });
+      }
+      updates.classId = classResult.classId;
+    }
+
     const data = await BioData.findByIdAndUpdate(
       req.params.id,
-      {
-        status: "verified",
-        verifiedBy: req.user.email,
-        verifiedAt: new Date(),
-      },
+      updates,
       { new: true },
     );
     if (!data) return res.status(404).json({ message: "Not found" });
@@ -470,7 +488,7 @@ router.post("/translate", async (req, res) => {
   try {
     const { text, target = "hi" } = req.body;
 
-    if (!text || !text.trim()) {
+    if (typeof text !== "string" || !text.trim()) {
       return res.status(400).json({ message: "Text is required" });
     }
 
@@ -479,20 +497,49 @@ router.post("/translate", async (req, res) => {
       text.trim()
     )}&langpair=en|${target}`;
 
-    const response = await fetch(url);
-    const data = await response.json();
+    const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    const data = await response.json().catch(() => null);
 
     if (
-      !data.responseData ||
-      !data.responseData.translatedText ||
-      data.responseStatus !== 200
+      response.status === 429 ||
+      data?.quotaFinished ||
+      data?.responseStatus === 429
     ) {
-      return res.status(500).json({ message: "Translation failed" });
+      return res.status(429).json({
+        message:
+          "MyMemory's free translation limit has been reached. Please try again later.",
+      });
+    }
+
+    if (!response.ok) {
+      return res.status(502).json({
+        message: "MyMemory translation service is temporarily unavailable",
+        error: `HTTP ${response.status}`,
+      });
+    }
+
+    if (
+      data?.responseStatus !== 200 ||
+      typeof data?.responseData?.translatedText !== "string" ||
+      !data.responseData.translatedText.trim()
+    ) {
+      return res.status(502).json({
+        message:
+          data?.responseDetails || "MyMemory did not return a translation",
+      });
     }
 
     res.json({ translated: data.responseData.translatedText });
   } catch (err) {
-    res.status(500).json({ message: "Server error", error: err.message });
+    if (err.name === "TimeoutError" || err.name === "AbortError") {
+      return res.status(504).json({
+        message: "Translation service timed out. Please try again.",
+      });
+    }
+    res.status(502).json({
+      message: "Could not reach MyMemory translation service",
+      error: err.message,
+    });
   }
 });
 

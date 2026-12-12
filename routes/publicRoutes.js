@@ -11,10 +11,21 @@ const Subject = require("../models/Subject");
 const Lesson = require("../models/Lesson");
 const Question = require("../models/Question");
 const ContactDetails = require("../models/ContactDetails");
+const authMiddleware = require("../middleware/authMiddleware");
 const { isValidPassword } = require("../utils/passwordPolicy");
 const getJwtSecret = require("../utils/jwtSecret");
 
 const router = express.Router();
+
+const educationReadAccess = (req, res, next) => {
+  authMiddleware(req, res, () => {
+    const authorize =
+      req.user?.role === "user"
+        ? authMiddleware.userOnly
+        : authMiddleware.adminOnly;
+    return authorize(req, res, next);
+  });
+};
 
 // Limiter 1: per IP, any outcome (stops one machine hammering many accounts)
 const loginIpLimiter = rateLimit({
@@ -209,6 +220,10 @@ router.get("/news", async (req, res) => {
 
 router.post("/public/register", async (req, res) => {
   try {
+    if (Object.prototype.hasOwnProperty.call(req.body, "classId")) {
+      return res.status(400).json({ message: "Class can only be assigned by an admin" });
+    }
+
     const { nameEnglish, mobileNumber, declarationAccepted, password } =
       req.body;
 
@@ -269,21 +284,39 @@ router.post("/public/register", async (req, res) => {
   }
 });
 
-router.get("/education/courses", async (req, res) => {
+router.get("/education/courses", educationReadAccess, async (req, res) => {
   try {
-    const courses = await Course.find().sort({ createdAt: -1 });
+    const filter = {};
+    if (req.user.role === "user") {
+      if (!req.user.classId) return res.json([]);
+      filter.classIds = req.user.classId;
+    }
+
+    const courseQuery = Course.find(filter);
+    if (req.user.role === "user") courseQuery.select("-classIds");
+    const courses = await courseQuery.sort({ createdAt: -1 });
     res.json(courses);
   } catch (err) {
     res.status(500).json({ message: "Server error", error: err.message });
   }
 });
 
-router.get("/education/subjects", async (req, res) => {
+router.get("/education/subjects", educationReadAccess, async (req, res) => {
   try {
     const { courseId } = req.query;
 
     const filter = {};
-    if (courseId) filter.courseId = courseId;
+    if (req.user.role === "user") {
+      if (!req.user.classId) return res.json([]);
+      const courses = await Course.find({ classIds: req.user.classId }).select(
+        "_id",
+      );
+      const courseIds = courses.map((course) => course._id.toString());
+      if (courseId && !courseIds.includes(courseId)) return res.json([]);
+      filter.courseId = courseId || { $in: courses.map((course) => course._id) };
+    } else if (courseId) {
+      filter.courseId = courseId;
+    }
 
     const subjects = await Subject.find(filter)
       .populate("courseId", "name")
@@ -295,12 +328,22 @@ router.get("/education/subjects", async (req, res) => {
   }
 });
 
-router.get("/education/lessons", async (req, res) => {
+router.get("/education/lessons", educationReadAccess, async (req, res) => {
   try {
     const { courseId, subjectId } = req.query;
 
     const filter = {};
-    if (courseId) filter.courseId = courseId;
+    if (req.user.role === "user") {
+      if (!req.user.classId) return res.json([]);
+      const courses = await Course.find({ classIds: req.user.classId }).select(
+        "_id",
+      );
+      const courseIds = courses.map((course) => course._id.toString());
+      if (courseId && !courseIds.includes(courseId)) return res.json([]);
+      filter.courseId = courseId || { $in: courses.map((course) => course._id) };
+    } else if (courseId) {
+      filter.courseId = courseId;
+    }
     if (subjectId) filter.subjectId = subjectId;
 
     const lessons = await Lesson.find(filter)
@@ -314,43 +357,73 @@ router.get("/education/lessons", async (req, res) => {
   }
 });
 
-router.get("/education/exam/questions", async (req, res) => {
-  try {
-    const { courseId, subjectId, type } = req.query;
+router.get(
+  "/education/exam/questions",
+  educationReadAccess,
+  async (req, res) => {
+    try {
+      const { courseId, subjectId, type } = req.query;
 
-    const filter = {};
-    if (courseId) filter.courseId = courseId;
-    if (subjectId) filter.subjectId = subjectId;
-    if (type) filter.type = type;
+      const filter = {};
+      if (req.user.role === "user") {
+        if (!req.user.classId) return res.json([]);
+        const courses = await Course.find({
+          classIds: req.user.classId,
+        }).select("_id");
+        const courseIds = courses.map((course) => course._id.toString());
+        if (courseId && !courseIds.includes(courseId)) return res.json([]);
+        filter.courseId =
+          courseId || { $in: courses.map((course) => course._id) };
+      } else if (courseId) {
+        filter.courseId = courseId;
+      }
+      if (subjectId) filter.subjectId = subjectId;
+      if (type) filter.type = type;
 
-    const questions = await Question.find(filter)
-      .select("-correctAnswer")
-      .populate("courseId", "name")
-      .populate("subjectId", "name")
-      .sort({ createdAt: -1 });
+      const questions = await Question.find(filter)
+        .select("-correctAnswer")
+        .populate("courseId", "name")
+        .populate("subjectId", "name")
+        .sort({ createdAt: -1 });
 
-    res.json(questions);
-  } catch (err) {
-    res.status(500).json({ message: "Server error", error: err.message });
-  }
-});
-
-router.get("/education/exam/questions/:id", async (req, res) => {
-  try {
-    const question = await Question.findById(req.params.id)
-      .select("-correctAnswer")
-      .populate("courseId", "name")
-      .populate("subjectId", "name");
-
-    if (!question) {
-      return res.status(404).json({ message: "Question not found" });
+      res.json(questions);
+    } catch (err) {
+      res.status(500).json({ message: "Server error", error: err.message });
     }
+  },
+);
 
-    res.json(question);
-  } catch (err) {
-    res.status(500).json({ message: "Server error", error: err.message });
-  }
-});
+router.get(
+  "/education/exam/questions/:id",
+  educationReadAccess,
+  async (req, res) => {
+    try {
+      const question = await Question.findById(req.params.id)
+        .select("-correctAnswer")
+        .populate("courseId", "name")
+        .populate("subjectId", "name");
+
+      if (!question) {
+        return res.status(404).json({ message: "Question not found" });
+      }
+      if (req.user.role === "user") {
+        if (
+          !req.user.classId ||
+          !(await Course.exists({
+            _id: question.courseId?._id || question.courseId,
+            classIds: req.user.classId,
+          }))
+        ) {
+          return res.status(404).json({ message: "Question not found" });
+        }
+      }
+
+      res.json(question);
+    } catch (err) {
+      res.status(500).json({ message: "Server error", error: err.message });
+    }
+  },
+);
 
 router.get("/contact/details", async (req, res) => {
   try {

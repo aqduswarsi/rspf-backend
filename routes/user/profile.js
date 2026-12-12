@@ -27,6 +27,9 @@ router.put("/user/profile", async (req, res) => {
     if (req.user.role !== "user") {
       return res.status(403).json({ message: "Only users can update this" });
     }
+    if (Object.prototype.hasOwnProperty.call(req.body, "classId")) {
+      return res.status(400).json({ message: "Class can only be assigned by an admin" });
+    }
 
     const allowed = [
       // Photo

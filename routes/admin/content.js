@@ -4,11 +4,13 @@ const News = require("../../models/News");
 const Gallery = require("../../models/Gallery");
 const GalleryFolder = require("../../models/GalleryFolder");
 const Course = require("../../models/Course");
+const Exam = require("../../models/Exam");
 const Subject = require("../../models/Subject");
 const Lesson = require("../../models/Lesson");
 const ContactDetails = require("../../models/ContactDetails");
 const GuestLecture = require("../../models/GuestLecture");
 const FacultyMember = require("../../models/FacultyMember");
+const { validateClassIds } = require("../../utils/trainingClassValidation");
 
 const router = express.Router();
 
@@ -233,9 +235,16 @@ router.delete("/gallery/:id", async (req, res) => {
 router.post("/education/courses", async (req, res) => {
   try {
     const { name } = req.body;
+    const classIdsInput =
+      req.body.classIds === undefined ? [] : req.body.classIds;
 
-    if (!name || !name.trim()) {
+    if (typeof name !== "string" || !name.trim()) {
       return res.status(400).json({ message: "Course name is required" });
+    }
+
+    const classIdsResult = await validateClassIds(classIdsInput);
+    if (classIdsResult.error) {
+      return res.status(400).json({ message: classIdsResult.error });
     }
 
     // Duplicate check (case-insensitive)
@@ -246,7 +255,10 @@ router.post("/education/courses", async (req, res) => {
       return res.status(400).json({ message: "Course already exists" });
     }
 
-    const course = await Course.create({ name: name.trim() });
+    const course = await Course.create({
+      name: name.trim(),
+      classIds: classIdsResult.classIds,
+    });
     res.status(201).json({
       message: "Course added successfully ✅",
       data: course,
@@ -259,19 +271,43 @@ router.post("/education/courses", async (req, res) => {
 router.put("/education/courses/:id", async (req, res) => {
   try {
     const { name } = req.body;
-
-    if (!name || !name.trim()) {
+    const hasClassIds = req.body.classIds !== undefined;
+    if (name !== undefined && (typeof name !== "string" || !name.trim())) {
       return res.status(400).json({ message: "Course name is required" });
     }
+    if (name === undefined && !hasClassIds) {
+      return res.status(400).json({ message: "No course updates provided" });
+    }
 
-    const course = await Course.findByIdAndUpdate(
-      req.params.id,
-      { name: name.trim() },
-      { new: true }
-    );
-
+    const course = await Course.findById(req.params.id);
     if (!course) return res.status(404).json({ message: "Course not found" });
 
+    if (hasClassIds) {
+      const classIdsResult = await validateClassIds(req.body.classIds);
+      if (classIdsResult.error) {
+        return res.status(400).json({ message: classIdsResult.error });
+      }
+
+      const nextClassIds = classIdsResult.classIds;
+      const removedClassIds = (course.classIds || [])
+        .map((id) => id.toString())
+        .filter((id) => !nextClassIds.includes(id.toLowerCase()));
+      if (removedClassIds.length > 0) {
+        const examUsingRemovedClass = await Exam.exists({
+          courseId: course._id,
+          classId: { $in: removedClassIds },
+        });
+        if (examUsingRemovedClass) {
+          return res.status(409).json({
+            message: "A class cannot be removed while it has exams in this course",
+          });
+        }
+      }
+      course.classIds = nextClassIds;
+    }
+
+    if (name !== undefined) course.name = name.trim();
+    await course.save();
     res.json({ message: "Course updated ✅", data: course });
   } catch (err) {
     res.status(500).json({ message: "Server error", error: err.message });

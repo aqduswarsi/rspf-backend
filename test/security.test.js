@@ -38,13 +38,30 @@ const tokenFor = (userId, role) =>
 test("a rejected reattempt request prevents a second request for the same exam", async (t) => {
   const originals = {
     bioFindById: BioData.findById,
+    examFindOne: Exam.findOne,
     resultFindOne: ExamResult.findOne,
     requestFind: ReattemptRequest.find,
     requestCreate: ReattemptRequest.create,
   };
+  const classId = "aaaaaaaaaaaaaaaaaaaaaaaa";
   BioData.findById = () => ({
-    select: async () => ({ status: "verified" }),
+    select: async () => ({ status: "verified", classId }),
   });
+  Exam.findOne = () => {
+    const query = {
+      populate() {
+        return query;
+      },
+      then(resolve, reject) {
+        return Promise.resolve({
+          _id: "exam-id",
+          classId,
+          courseId: { classIds: [classId] },
+        }).then(resolve, reject);
+      },
+    };
+    return query;
+  };
   ExamResult.findOne = async () => ({ _id: "result-id" });
   ReattemptRequest.find = () => ({
     select() {
@@ -57,6 +74,7 @@ test("a rejected reattempt request prevents a second request for the same exam",
   };
   t.after(() => {
     BioData.findById = originals.bioFindById;
+    Exam.findOne = originals.examFindOne;
     ExamResult.findOne = originals.resultFindOne;
     ReattemptRequest.find = originals.requestFind;
     ReattemptRequest.create = originals.requestCreate;
@@ -88,7 +106,10 @@ test("the exam list retains rejected reattempt status", async (t) => {
     requestFind: ReattemptRequest.find,
   };
   BioData.findById = () => ({
-    select: async () => ({ status: "verified" }),
+    select: async () => ({
+      status: "verified",
+      classId: "aaaaaaaaaaaaaaaaaaaaaaaa",
+    }),
   });
   Exam.find = () => ({
     populate() {
@@ -226,6 +247,14 @@ test("JWT authentication fails closed when the configured secret is weak", () =>
 
 test("public question listing explicitly excludes answer keys", async (t) => {
   const originalFind = Question.find;
+  const originalAdminFindById = Admin.findById;
+  Admin.findById = () => ({
+    select: async () => ({
+      role: "admin",
+      isActive: true,
+      email: "admin@example.test",
+    }),
+  });
   let answerKeyExcluded = false;
   Question.find = () => {
     const query = {
@@ -251,10 +280,15 @@ test("public question listing explicitly excludes answer keys", async (t) => {
   };
   t.after(() => {
     Question.find = originalFind;
+    Admin.findById = originalAdminFindById;
   });
 
   const baseUrl = await startServer(t);
-  const response = await fetch(`${baseUrl}/api/education/exam/questions`);
+  const response = await fetch(`${baseUrl}/api/education/exam/questions`, {
+    headers: {
+      authorization: `Bearer ${tokenFor("admin-id", "admin")}`,
+    },
+  });
   const questions = await response.json();
 
   assert.equal(response.status, 200);
@@ -538,6 +572,7 @@ test("legacy exam submission binds result ownership to the authenticated user", 
         return Promise.resolve({
           _id: userId,
           status: "verified",
+          classId: "aaaaaaaaaaaaaaaaaaaaaaaa",
           mobileNumber: "1234567890",
           email: "user@example.test",
           nameEnglish: "Test User",
@@ -546,7 +581,10 @@ test("legacy exam submission binds result ownership to the authenticated user", 
     };
     return query;
   };
-  Course.findById = async () => ({ _id: "course-id" });
+  Course.findById = async () => ({
+    _id: "course-id",
+    classIds: ["aaaaaaaaaaaaaaaaaaaaaaaa"],
+  });
   Subject.findById = async () => ({ _id: "subject-id", courseId: "course-id" });
   Question.find = async () => [
     {

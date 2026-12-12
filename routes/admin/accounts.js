@@ -15,6 +15,7 @@ const Feedback = require("../../models/Feedback");
 const Exam = require("../../models/Exam");
 const { isValidPassword } = require("../../utils/passwordPolicy");
 const authMiddleware = require("../../middleware/authMiddleware");
+const { validateClassId } = require("../../utils/trainingClassValidation");
 
 const router = express.Router();
 
@@ -182,6 +183,14 @@ router.put("/users/:id/password", async (req, res) => {
 router.post("/users", async (req, res) => {
   try {
     const { password, ...userData } = req.body;
+    if (userData.classId !== undefined) {
+      const classResult = await validateClassId(userData.classId, true);
+      if (classResult.error) {
+        return res.status(400).json({ message: classResult.error });
+      }
+      userData.classId = classResult.classId;
+    }
+
     if (password !== undefined && !isValidPassword(password)) {
       return res.status(400).json({
         message: "Password must be at least 12 characters and no more than 72 UTF-8 bytes",

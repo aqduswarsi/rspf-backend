@@ -76,7 +76,7 @@ authMiddleware.userOnly = async (req, res, next) => {
 
   try {
     const user = await BioData.findById(req.user.userId).select(
-      "status mobileNumber email nameEnglish",
+      "status mobileNumber email nameEnglish classId",
     );
     if (!user) {
       return res.status(401).json({ message: "User account no longer exists" });
@@ -88,6 +88,7 @@ authMiddleware.userOnly = async (req, res, next) => {
     req.user.phone = user.mobileNumber;
     req.user.email = user.email;
     req.user.name = user.nameEnglish;
+    req.user.classId = user.classId?.toString() || null;
     return next();
   } catch (err) {
     return next(err);

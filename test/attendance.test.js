@@ -20,6 +20,7 @@ test("attendance records allow legacy trainees without an assigned class", () =>
     "present",
     "absent",
     "leave",
+    "half-day",
   ]);
 });
 
@@ -35,6 +36,8 @@ const startServer = async (t) => {
 
 const tokenFor = (role) =>
   jwt.sign({ userId: "admin-id", role }, process.env.JWT_SECRET);
+const userToken = (userId) =>
+  jwt.sign({ userId, role: "user" }, process.env.JWT_SECRET);
 
 const resolvedQuery = (result) => {
   const query = {
@@ -200,6 +203,50 @@ test("bulk attendance upserts only verified trainees matching the selected roste
   assert.equal(writeOperations[0].updateOne.upsert, true);
 });
 
+test("bulk attendance supports half days and remarks without a marked status", async (t) => {
+  const originals = [
+    [Admin, { findById: Admin.findById }],
+    [BioData, { find: BioData.find }],
+    [Attendance, { bulkWrite: Attendance.bulkWrite }],
+  ];
+  restore(t, originals);
+  stubAdmin();
+
+  const halfDayTraineeId = "aaaaaaaaaaaaaaaaaaaaaaaa";
+  const remarkOnlyTraineeId = "bbbbbbbbbbbbbbbbbbbbbbbb";
+  BioData.find = () =>
+    resolvedQuery([
+      { _id: halfDayTraineeId, classId: null },
+      { _id: remarkOnlyTraineeId, classId: null },
+    ]);
+  let writeOperations;
+  Attendance.bulkWrite = async (operations) => {
+    writeOperations = operations;
+    return { upsertedCount: 2, modifiedCount: 0 };
+  };
+
+  const baseUrl = await startServer(t);
+  const response = await fetch(`${baseUrl}/api/attendance`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${tokenFor("admin")}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      date: "2026-03-10",
+      records: [
+        { traineeId: halfDayTraineeId, status: "half-day" },
+        { traineeId: remarkOnlyTraineeId, status: null, remark: "Arrived late" },
+      ],
+    }),
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(writeOperations[0].updateOne.update.$set.status, "half-day");
+  assert.equal(writeOperations[1].updateOne.update.$set.status, null);
+  assert.equal(writeOperations[1].updateOne.update.$set.remark, "Arrived late");
+});
+
 test("attendance rejects invalid dates and incompatible course/class filters", async (t) => {
   const originals = [
     [Admin, { findById: Admin.findById }],
@@ -255,7 +302,7 @@ test("monthly report includes unmarked verified trainees and excludes leave from
     assert.equal(filter.date.$lt.toISOString(), "2026-04-01T00:00:00.000Z");
     return Promise.resolve([
       { traineeId, status: "present" },
-      { traineeId, status: "absent" },
+      { traineeId, status: "half-day" },
       { traineeId, status: "leave" },
     ]);
   };
@@ -269,9 +316,10 @@ test("monthly report includes unmarked verified trainees and excludes leave from
 
   assert.equal(response.status, 200);
   assert.equal(body.rows[0].present, 1);
-  assert.equal(body.rows[0].absent, 1);
+  assert.equal(body.rows[0].absent, 0);
   assert.equal(body.rows[0].leave, 1);
-  assert.equal(body.rows[0].percentage, 50);
+  assert.equal(body.rows[0].halfDay, 1);
+  assert.equal(body.rows[0].percentage, 75);
 });
 
 test("attendance list and single-record update use the authenticated admin", async (t) => {
@@ -378,4 +426,64 @@ test("percentage report applies inclusive date range and rejects reversed ranges
     { headers },
   );
   assert.equal(reversedResponse.status, 400);
+});
+
+test("trainee attendance history includes remarks and half-day summary", async (t) => {
+  const originals = [
+    [BioData, { findById: BioData.findById }],
+    [Attendance, { find: Attendance.find }],
+  ];
+  restore(t, originals);
+
+  const traineeId = "aaaaaaaaaaaaaaaaaaaaaaaa";
+  BioData.findById = () => ({
+    select: async () => ({
+      _id: traineeId,
+      status: "verified",
+      mobileNumber: "1234567890",
+      nameEnglish: "Trainee One",
+      classId: null,
+      mustChangePassword: false,
+    }),
+  });
+  let attendanceFindCount = 0;
+  Attendance.find = (filter) => {
+    attendanceFindCount += 1;
+    assert.equal(filter.traineeId, traineeId);
+    const result =
+      attendanceFindCount === 1
+        ? [{ date: new Date("2026-03-10"), status: "half-day", remark: "Left early" }]
+        : [
+            { status: "present" },
+            { status: "half-day" },
+            { status: "leave" },
+          ];
+    const query = {
+      sort() {
+        return query;
+      },
+      limit() {
+        return query;
+      },
+      select() {
+        return query;
+      },
+      then(resolve, reject) {
+        return Promise.resolve(result).then(resolve, reject);
+      },
+    };
+    return query;
+  };
+
+  const baseUrl = await startServer(t);
+  const response = await fetch(`${baseUrl}/api/user/attendance`, {
+    headers: { authorization: `Bearer ${userToken(traineeId)}` },
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.summary.halfDay, 1);
+  assert.equal(body.summary.totalMarked, 3);
+  assert.equal(body.summary.percentage, 75);
+  assert.equal(body.history[0].remark, "Left early");
 });

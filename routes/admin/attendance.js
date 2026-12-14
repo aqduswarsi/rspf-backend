@@ -6,7 +6,12 @@ const Course = require("../../models/Course");
 const TrainingClass = require("../../models/TrainingClass");
 
 const router = express.Router();
-const ATTENDANCE_STATUSES = new Set(["present", "absent", "leave"]);
+const ATTENDANCE_STATUSES = new Set([
+  "present",
+  "absent",
+  "leave",
+  "half-day",
+]);
 const TRAINEE_FIELDS =
   "nameEnglish rank battalion employeeNumber traineeRollNumber rollNumber registrationNumber enrollmentNumber mobileNumber classId enrollmentCourseId enrollmentBatch";
 
@@ -112,6 +117,7 @@ const buildReportRows = (trainees, records) => {
         present: 0,
         absent: 0,
         leave: 0,
+        halfDay: 0,
         totalMarked: 0,
         percentage: 0,
       },
@@ -122,19 +128,23 @@ const buildReportRows = (trainees, records) => {
     const row = rowsByTrainee.get(record.traineeId.toString());
     if (!row) continue;
     if (ATTENDANCE_STATUSES.has(record.status)) {
-      row[record.status] += 1;
+      row[record.status === "half-day" ? "halfDay" : record.status] += 1;
       row.totalMarked += 1;
     }
   }
 
   return [...rowsByTrainee.values()]
     .map((row) => {
-      const attendanceDays = row.present + row.absent;
+      const attendanceDays = row.present + row.absent + row.halfDay;
       return {
         ...row,
         percentage:
           attendanceDays > 0
-            ? Number(((row.present / attendanceDays) * 100).toFixed(2))
+            ? Number(
+                (((row.present + row.halfDay / 2) / attendanceDays) * 100).toFixed(
+                  2,
+                ),
+              )
             : 0,
       };
     })
@@ -158,7 +168,10 @@ router.post("/attendance", async (req, res) => {
         (record) =>
           !record ||
           !mongoose.isValidObjectId(record.traineeId) ||
-          !ATTENDANCE_STATUSES.has(record.status) ||
+          (record.status != null &&
+            !ATTENDANCE_STATUSES.has(record.status)) ||
+          (record.status == null &&
+            (typeof record.remark !== "string" || !record.remark.trim())) ||
           (record.leaveType !== undefined &&
             typeof record.leaveType !== "string") ||
           (record.remark !== undefined && typeof record.remark !== "string"),
@@ -198,7 +211,7 @@ router.post("/attendance", async (req, res) => {
               traineeId: trainee._id,
               classId: classIdForTrainee,
               date: normalizedDate,
-              status: record.status,
+              status: record.status || null,
               leaveType: record.leaveType?.trim() || "",
               remark: record.remark?.trim() || "",
               markedBy: req.user.userId,

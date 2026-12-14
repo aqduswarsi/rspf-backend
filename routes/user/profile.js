@@ -4,6 +4,7 @@ const jwt = require("jsonwebtoken");
 const BioData = require("../../models/BioData");
 const { isValidPassword } = require("../../utils/passwordPolicy");
 const getJwtSecret = require("../../utils/jwtSecret");
+const Attendance = require("../../models/Attendance");
 
 const router = express.Router();
 
@@ -148,6 +149,55 @@ router.put("/user/change-password", async (req, res) => {
     res.json({ message: "✅ Password updated successfully", token });
   } catch (err) {
     res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+// Trainee apni attendance dekh sake (Read-only)
+router.get("/user/attendance", async (req, res) => {
+  try {
+    // NOTE: Agar req.user nahi hai, toh check karo tumhara auth middleware req.user set karta hai ya nahi.
+    const traineeId = req.user?._id || req.user?.id || req.user?.userId;
+
+    if (!traineeId) {
+      return res.status(401).json({ message: "Unauthorized" });
+    }
+
+    // 1. Last 30 days history
+    const history = await Attendance.find({ traineeId })
+      .sort({ date: -1 })
+      .limit(30)
+      .select("date status leaveType remark");
+
+    // 2. Summary nikaalo
+    const allRecords = await Attendance.find({ traineeId }).select("status");
+
+    let present = 0;
+    let absent = 0;
+    let leave = 0;
+    let halfDay = 0;
+    allRecords.forEach((r) => {
+      if (r.status === "present") present++;
+      else if (r.status === "absent") absent++;
+      else if (r.status === "leave") leave++;
+      else if (r.status === "half-day") halfDay++;
+    });
+
+    const totalMarked = present + absent + leave + halfDay;
+    const attendanceDays = present + absent + halfDay;
+    const percentage =
+      attendanceDays > 0
+        ? Number(
+            (((present + halfDay / 2) / attendanceDays) * 100).toFixed(2),
+          )
+        : 0;
+
+    res.json({
+      summary: { present, absent, leave, halfDay, totalMarked, percentage },
+      history,
+    });
+  } catch (err) {
+    console.error("Trainee attendance error:", err);
+    res.status(500).json({ message: "Failed to fetch attendance" });
   }
 });
 

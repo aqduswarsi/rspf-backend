@@ -15,8 +15,8 @@ const attendanceSchema = new mongoose.Schema(
     date: { type: Date, required: true },
     status: {
       type: String,
-      enum: ["present", "absent", "leave"],
-      required: true,
+      enum: ["present", "absent", "leave", "half-day"],
+      default: null,
     },
     leaveType: { type: String, trim: true, default: "" },
     remark: { type: String, trim: true, default: "" },

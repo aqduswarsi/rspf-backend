@@ -52,6 +52,7 @@ router.put("/users/:id", async (req, res) => {
     if (
       Object.prototype.hasOwnProperty.call(req.body, "password") ||
       Object.prototype.hasOwnProperty.call(req.body, "registrationNumber") ||
+      Object.prototype.hasOwnProperty.call(req.body, "traineeRollNumber") ||
       Object.prototype.hasOwnProperty.call(req.body, "mustChangePassword")
     ) {
       return res.status(400).json({
@@ -307,7 +308,7 @@ router.get("/support/tickets", async (req, res) => {
     if (userId) filter.userId = userId;
 
     const tickets = await SupportTicket.find(filter)
-      .populate("userId", "nameEnglish rollNumber mobileNumber")
+      .populate("userId", "nameEnglish traineeRollNumber rollNumber mobileNumber")
       .sort({ createdAt: -1 });
 
     res.json(tickets);
@@ -333,7 +334,7 @@ router.put("/support/tickets/:id", async (req, res) => {
         repliedAt: new Date(),
       },
       { new: true }
-    ).populate("userId", "nameEnglish rollNumber mobileNumber");
+    ).populate("userId", "nameEnglish traineeRollNumber rollNumber mobileNumber");
 
     if (!ticket) return res.status(404).json({ message: "Ticket not found" });
 

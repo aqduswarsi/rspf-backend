@@ -165,7 +165,7 @@ router.post(
     });
 
     const populated = await ExamResult.findById(result._id)
-      .populate("userId", "nameEnglish rollNumber mobileNumber presentAddress category")
+      .populate("userId", "nameEnglish traineeRollNumber rollNumber mobileNumber presentAddress category")
       .populate("courseId", "name")
       .populate("subjectId", "name");
 
@@ -181,7 +181,7 @@ router.post(
 router.get("/user/exam-registrations", async (req, res) => {
   try {
     const trainee = await BioData.findById(req.user.userId).select(
-      "nameEnglish registrationNumber status classId",
+      "nameEnglish registrationNumber traineeRollNumber status classId",
     );
     if (!trainee || trainee.status !== "verified") {
       return res.status(403).json({ message: "Only verified trainees can register" });
@@ -190,6 +190,7 @@ router.get("/user/exam-registrations", async (req, res) => {
       return res.json({
         traineeName: trainee.nameEnglish || "",
         registrationNumber: trainee.registrationNumber || "",
+        traineeRollNumber: trainee.traineeRollNumber || "",
         forms: [],
       });
     }
@@ -252,6 +253,7 @@ router.get("/user/exam-registrations", async (req, res) => {
     res.json({
       traineeName: trainee.nameEnglish || "",
       registrationNumber: trainee.registrationNumber || "",
+      traineeRollNumber: trainee.traineeRollNumber || "",
       forms,
     });
   } catch (err) {
@@ -640,7 +642,7 @@ router.post("/user/exams/:id/submit", async (req, res) => {
     }
 
     const populated = await ExamResult.findById(result._id)
-      .populate("userId", "nameEnglish rollNumber mobileNumber")
+      .populate("userId", "nameEnglish traineeRollNumber rollNumber mobileNumber")
       .populate("courseId", "name")
       .populate("subjectId", "name")
       .populate("examId", "title");

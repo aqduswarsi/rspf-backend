@@ -2,8 +2,11 @@ const bcrypt = require("bcryptjs");
 const { randomInt } = require("node:crypto");
 const BioData = require("../models/BioData");
 const RegistrationSequence = require("../models/RegistrationSequence");
+const TraineeRollSequence = require("../models/TraineeRollSequence");
 
 const TEMP_PASSWORD_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+const TRAINEE_ROLL_SEQUENCE_ID = "trainee-roll-number";
+const MAX_TRAINEE_ROLL_NUMBER = 999999;
 
 const generateTemporaryPassword = () => {
   return Array.from({ length: 12 }, () =>
@@ -29,6 +32,61 @@ const generateRegistrationNumber = async (date = new Date()) => {
   }
 
   throw new Error("Could not allocate registration number");
+};
+
+const generateTraineeRollNumber = async () => {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      const counter = await TraineeRollSequence.findOneAndUpdate(
+        { _id: TRAINEE_ROLL_SEQUENCE_ID },
+        { $inc: { sequence: 1 } },
+        { new: true, upsert: true, setDefaultsOnInsert: true },
+      );
+      if (!counter) throw new Error("Could not allocate trainee roll number");
+      if (
+        !Number.isInteger(counter.sequence) ||
+        counter.sequence < 1 ||
+        counter.sequence > MAX_TRAINEE_ROLL_NUMBER
+      ) {
+        throw new Error("Six-digit trainee roll number sequence is exhausted");
+      }
+      return String(counter.sequence).padStart(6, "0");
+    } catch (err) {
+      if (err.code !== 11000 || attempt === 4) throw err;
+    }
+  }
+
+  throw new Error("Could not allocate trainee roll number");
+};
+
+const assignTraineeRollNumberIfMissing = async (
+  userId,
+  { expectedStatus } = {},
+) => {
+  let user = await BioData.findById(userId).select(
+    "traineeRollNumber status",
+  );
+  if (!user || (expectedStatus && user.status !== expectedStatus)) return null;
+  if (user.traineeRollNumber) return user.traineeRollNumber;
+
+  const candidate = await generateTraineeRollNumber();
+  const filter = {
+    _id: userId,
+    traineeRollNumber: { $in: [null, ""] },
+  };
+  if (expectedStatus) filter.status = expectedStatus;
+
+  const assigned = await BioData.findOneAndUpdate(
+    filter,
+    { $set: { traineeRollNumber: candidate } },
+    { new: true, runValidators: true },
+  );
+  if (assigned?.traineeRollNumber) return assigned.traineeRollNumber;
+
+  user = await BioData.findById(userId).select("traineeRollNumber status");
+  if (user?.traineeRollNumber) return user.traineeRollNumber;
+  if (!user || (expectedStatus && user.status !== expectedStatus)) return null;
+  throw new Error("Could not assign trainee roll number");
 };
 
 const assignRegistrationNumberIfMissing = async (userId) => {
@@ -63,7 +121,7 @@ const issueCredentialsForUser = async (
   { updates = {}, expectedStatus } = {},
 ) => {
   const currentUser = await BioData.findById(userId).select(
-    "registrationNumber status +password",
+    "registrationNumber traineeRollNumber status +password",
   );
   if (!currentUser) return null;
   if (expectedStatus && currentUser.status !== expectedStatus) return null;
@@ -71,6 +129,10 @@ const issueCredentialsForUser = async (
   const registrationNumber = await assignRegistrationNumberIfMissing(userId);
   if (!registrationNumber) return null;
 
+  const generatedTraineeRollNumber =
+    expectedStatus === "unverified" && !currentUser.traineeRollNumber
+      ? await generateTraineeRollNumber()
+      : "";
   const temporaryPassword = generateTemporaryPassword();
   const password = await bcrypt.hash(temporaryPassword, 12);
   const filter = { _id: userId };
@@ -78,6 +140,9 @@ const issueCredentialsForUser = async (
   filter.$or = currentUser.password
     ? [{ password: currentUser.password }]
     : [{ password: "" }, { password: { $exists: false } }];
+  if (generatedTraineeRollNumber) {
+    filter.traineeRollNumber = { $in: [null, ""] };
+  }
 
   const user = await BioData.findOneAndUpdate(
     filter,
@@ -87,6 +152,9 @@ const issueCredentialsForUser = async (
         registrationNumber,
         password,
         mustChangePassword: true,
+        ...(generatedTraineeRollNumber
+          ? { traineeRollNumber: generatedTraineeRollNumber }
+          : {}),
       },
     },
     { new: true, runValidators: true },
@@ -104,12 +172,16 @@ const issueCredentialsForUser = async (
 };
 
 const createVerifiedTrainee = async (userData) => {
-  const registrationNumber = await generateRegistrationNumber();
+  const [registrationNumber, traineeRollNumber] = await Promise.all([
+    generateRegistrationNumber(),
+    generateTraineeRollNumber(),
+  ]);
   const temporaryPassword = generateTemporaryPassword();
   const password = await bcrypt.hash(temporaryPassword, 12);
   const user = await BioData.create({
     ...userData,
     registrationNumber,
+    traineeRollNumber,
     password,
     mustChangePassword: true,
   });
@@ -126,8 +198,10 @@ const createVerifiedTrainee = async (userData) => {
 
 module.exports = {
   assignRegistrationNumberIfMissing,
+  assignTraineeRollNumberIfMissing,
   createVerifiedTrainee,
   generateRegistrationNumber,
+  generateTraineeRollNumber,
   generateTemporaryPassword,
   issueCredentialsForUser,
 };

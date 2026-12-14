@@ -7,6 +7,13 @@ const bioDataSchema = new mongoose.Schema(
 
     // === 1-2. IDENTITY ===
     rollNumber: String,
+    traineeRollNumber: {
+      type: String,
+      trim: true,
+      unique: true,
+      sparse: true,
+      match: /^\d{6}$/,
+    },
     rank: String,
     battalion: String,
     employeeNumber: String,

@@ -10,10 +10,13 @@ const test = require("node:test");
 const Admin = require("../models/Admin");
 const BioData = require("../models/BioData");
 const RegistrationSequence = require("../models/RegistrationSequence");
+const TraineeRollSequence = require("../models/TraineeRollSequence");
 const apiRoutes = require("../routes/api");
 const {
   assignRegistrationNumberIfMissing,
+  assignTraineeRollNumberIfMissing,
   generateRegistrationNumber,
+  generateTraineeRollNumber,
   generateTemporaryPassword,
   issueCredentialsForUser,
 } = require("../utils/traineeCredentials");
@@ -22,6 +25,14 @@ test("new trainee fields remain optional for existing records", () => {
   assert.notEqual(BioData.schema.path("battalion").isRequired, true);
   assert.notEqual(BioData.schema.path("employeeNumber").isRequired, true);
   assert.notEqual(BioData.schema.path("registrationNumber").isRequired, true);
+  assert.notEqual(BioData.schema.path("traineeRollNumber").isRequired, true);
+  assert.equal(BioData.schema.path("traineeRollNumber").options.unique, true);
+  assert.equal(BioData.schema.path("traineeRollNumber").options.sparse, true);
+  assert.equal(
+    BioData.schema.path("traineeRollNumber").options.match.toString(),
+    /^\d{6}$/.toString(),
+  );
+  assert.equal(BioData.schema.path("rollNumber").instance, "String");
   assert.equal(BioData.schema.path("mustChangePassword").defaultValue, false);
 });
 
@@ -45,6 +56,53 @@ test("registration numbers use the year sequence and temporary passwords avoid l
   const temporaryPassword = generateTemporaryPassword();
   assert.equal(temporaryPassword.length, 12);
   assert.equal(/[0O1lI]/.test(temporaryPassword), false);
+});
+
+test("trainee roll numbers use an atomic six-digit counter", async (t) => {
+  const originalFindOneAndUpdate = TraineeRollSequence.findOneAndUpdate;
+  const calls = [];
+  let sequence = 0;
+  TraineeRollSequence.findOneAndUpdate = async (...args) => {
+    calls.push(args);
+    return { sequence: ++sequence };
+  };
+  t.after(() => {
+    TraineeRollSequence.findOneAndUpdate = originalFindOneAndUpdate;
+  });
+
+  assert.equal(await generateTraineeRollNumber(), "000001");
+  assert.equal(await generateTraineeRollNumber(), "000002");
+  assert.deepEqual(calls[0][0], { _id: "trainee-roll-number" });
+  assert.deepEqual(calls[0][1], { $inc: { sequence: 1 } });
+  assert.equal(calls[0][2].upsert, true);
+});
+
+test("an existing trainee roll number is returned without allocating another", async (t) => {
+  const originalFindById = BioData.findById;
+  const originalFindOneAndUpdate = TraineeRollSequence.findOneAndUpdate;
+  let sequenceCalls = 0;
+  BioData.findById = () => ({
+    select: async () => ({
+      status: "verified",
+      traineeRollNumber: "000042",
+    }),
+  });
+  TraineeRollSequence.findOneAndUpdate = async () => {
+    sequenceCalls += 1;
+    return { sequence: sequenceCalls };
+  };
+  t.after(() => {
+    BioData.findById = originalFindById;
+    TraineeRollSequence.findOneAndUpdate = originalFindOneAndUpdate;
+  });
+
+  assert.equal(
+    await assignTraineeRollNumberIfMissing("trainee-id", {
+      expectedStatus: "verified",
+    }),
+    "000042",
+  );
+  assert.equal(sequenceCalls, 0);
 });
 
 test("an existing registration number is never regenerated", async (t) => {
@@ -124,6 +182,7 @@ test("admin verification assigns a one-time credential pair and forces password 
     bioFindById: BioData.findById,
     bioFindOneAndUpdate: BioData.findOneAndUpdate,
     sequenceFindOneAndUpdate: RegistrationSequence.findOneAndUpdate,
+    rollSequenceFindOneAndUpdate: TraineeRollSequence.findOneAndUpdate,
   };
   const pendingUser = {
     _id: "trainee-id",
@@ -132,6 +191,7 @@ test("admin verification assigns a one-time credential pair and forces password 
   };
   let savedCredentials;
   let sequence = 0;
+  let rollSequence = 0;
   Admin.findById = () => ({
     select: async () => ({
       role: "admin",
@@ -157,12 +217,17 @@ test("admin verification assigns a one-time credential pair and forces password 
     };
   };
   RegistrationSequence.findOneAndUpdate = async () => ({ sequence: ++sequence });
+  TraineeRollSequence.findOneAndUpdate = async () => ({
+    sequence: ++rollSequence,
+  });
   t.after(() => {
     Admin.findById = originals.adminFindById;
     BioData.findById = originals.bioFindById;
     BioData.findOneAndUpdate = originals.bioFindOneAndUpdate;
     RegistrationSequence.findOneAndUpdate =
       originals.sequenceFindOneAndUpdate;
+    TraineeRollSequence.findOneAndUpdate =
+      originals.rollSequenceFindOneAndUpdate;
   });
 
   const baseUrl = await startServer(t);
@@ -189,6 +254,8 @@ test("admin verification assigns a one-time credential pair and forces password 
     true,
   );
   assert.equal(savedCredentials.mustChangePassword, true);
+  assert.equal(savedCredentials.traineeRollNumber, "000001");
+  assert.equal(body.data.traineeRollNumber, "000001");
   assert.equal(body.data.password, undefined);
 });
 
@@ -221,6 +288,18 @@ test("public registration saves and returns battalion and employee number", asyn
   });
 
   const baseUrl = await startServer(t);
+  const forgedRollResponse = await fetch(`${baseUrl}/api/public/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      nameEnglish: "Trainee",
+      mobileNumber: "5551234567",
+      declarationAccepted: true,
+      traineeRollNumber: "999999",
+    }),
+  });
+  assert.equal(forgedRollResponse.status, 400);
+
   const response = await fetch(`${baseUrl}/api/public/register`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -237,8 +316,76 @@ test("public registration saves and returns battalion and employee number", asyn
   assert.equal(response.status, 201);
   assert.equal(savedData.battalion, "2BN/RPSF");
   assert.equal(savedData.employeeNumber, "EMP-123");
+  assert.equal(savedData.traineeRollNumber, undefined);
   assert.equal(body.data.battalion, "2BN/RPSF");
   assert.equal(body.data.employeeNumber, "EMP-123");
+});
+
+test("admin can assign a roll number only once to an existing verified trainee", async (t) => {
+  const originals = {
+    adminFindById: Admin.findById,
+    bioFindById: BioData.findById,
+    bioFindOneAndUpdate: BioData.findOneAndUpdate,
+    rollSequenceFindOneAndUpdate: TraineeRollSequence.findOneAndUpdate,
+  };
+  let trainee = {
+    _id: "trainee-id",
+    status: "verified",
+    rollNumber: "PF-OLD",
+  };
+  let sequence = 0;
+  Admin.findById = () => ({
+    select: async () => ({
+      role: "admin",
+      isActive: true,
+      email: "admin@example.test",
+    }),
+  });
+  BioData.findById = () => ({
+    select: async () => ({ ...trainee }),
+  });
+  BioData.findOneAndUpdate = async (filter, update) => {
+    assert.equal(filter.status, "verified");
+    assert.deepEqual(filter.traineeRollNumber, { $in: [null, ""] });
+    trainee = { ...trainee, ...update.$set };
+    return { ...trainee };
+  };
+  TraineeRollSequence.findOneAndUpdate = async () => ({
+    sequence: ++sequence,
+  });
+  t.after(() => {
+    Admin.findById = originals.adminFindById;
+    BioData.findById = originals.bioFindById;
+    BioData.findOneAndUpdate = originals.bioFindOneAndUpdate;
+    TraineeRollSequence.findOneAndUpdate =
+      originals.rollSequenceFindOneAndUpdate;
+  });
+
+  const baseUrl = await startServer(t);
+  const headers = {
+    authorization: `Bearer ${jwt.sign(
+      { userId: "admin-id", role: "admin" },
+      process.env.JWT_SECRET,
+      { expiresIn: "1h" },
+    )}`,
+  };
+  const issueRollNumber = () =>
+    fetch(`${baseUrl}/api/users/trainee-id/generate-roll-number`, {
+      method: "POST",
+      headers,
+    });
+
+  const firstResponse = await issueRollNumber();
+  const firstBody = await firstResponse.json();
+  assert.equal(firstResponse.status, 200);
+  assert.equal(firstBody.data.traineeRollNumber, "000001");
+  assert.equal(firstBody.data.rollNumber, "PF-OLD");
+
+  const secondResponse = await issueRollNumber();
+  const secondBody = await secondResponse.json();
+  assert.equal(secondResponse.status, 200);
+  assert.equal(secondBody.data.traineeRollNumber, "000001");
+  assert.equal(sequence, 1);
 });
 
 test("admin-created trainee response includes battalion and employee number", async (t) => {
@@ -246,9 +393,11 @@ test("admin-created trainee response includes battalion and employee number", as
     adminFindById: Admin.findById,
     bioCreate: BioData.create,
     sequenceFindOneAndUpdate: RegistrationSequence.findOneAndUpdate,
+    rollSequenceFindOneAndUpdate: TraineeRollSequence.findOneAndUpdate,
   };
   let savedData;
   let sequence = 0;
+  let rollSequence = 0;
   Admin.findById = () => ({
     select: async () => ({
       role: "admin",
@@ -261,10 +410,15 @@ test("admin-created trainee response includes battalion and employee number", as
     return { _id: "trainee-id", ...data, toObject() { return { _id: this._id, ...data }; } };
   };
   RegistrationSequence.findOneAndUpdate = async () => ({ sequence: ++sequence });
+  TraineeRollSequence.findOneAndUpdate = async () => ({
+    sequence: ++rollSequence,
+  });
   t.after(() => {
     Admin.findById = originals.adminFindById;
     BioData.create = originals.bioCreate;
     RegistrationSequence.findOneAndUpdate = originals.sequenceFindOneAndUpdate;
+    TraineeRollSequence.findOneAndUpdate =
+      originals.rollSequenceFindOneAndUpdate;
   });
 
   const baseUrl = await startServer(t);
@@ -290,6 +444,7 @@ test("admin-created trainee response includes battalion and employee number", as
   assert.equal(savedData.battalion, "9BN/RPSF");
   assert.equal(savedData.employeeNumber, "EMP-789");
   assert.match(savedData.registrationNumber, /^RPSF-\d{4}-0001$/);
+  assert.equal(savedData.traineeRollNumber, "000001");
   assert.equal(savedData.mustChangePassword, true);
   assert.equal(
     body.credentials.registrationNumber,
@@ -299,6 +454,24 @@ test("admin-created trainee response includes battalion and employee number", as
   assert.equal(body.data.password, undefined);
   assert.equal(body.data.battalion, "9BN/RPSF");
   assert.equal(body.data.employeeNumber, "EMP-789");
+  assert.equal(body.data.traineeRollNumber, "000001");
+
+  const forgedRollResponse = await fetch(`${baseUrl}/api/users`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${jwt.sign(
+        { userId: "admin-id", role: "admin" },
+        process.env.JWT_SECRET,
+        { expiresIn: "1h" },
+      )}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      nameEnglish: "Forged Roll",
+      traineeRollNumber: "999999",
+    }),
+  });
+  assert.equal(forgedRollResponse.status, 400);
 });
 
 test("admin partial update returns new fields without overwriting hidden fields", async (t) => {
@@ -356,6 +529,20 @@ test("admin partial update returns new fields without overwriting hidden fields"
   assert.equal(body.data.employeeNumber, "EMP-456");
   assert.equal(body.data.presentAddress, "Existing address");
   assert.equal(body.data.rollNumber, "ROLL-1");
+
+  const rejectedResponse = await fetch(`${baseUrl}/api/users/trainee-id`, {
+    method: "PUT",
+    headers: {
+      authorization: `Bearer ${jwt.sign(
+        { userId: "admin-id", role: "admin" },
+        process.env.JWT_SECRET,
+        { expiresIn: "1h" },
+      )}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ traineeRollNumber: "123456" }),
+  });
+  assert.equal(rejectedResponse.status, 400);
 });
 
 test("trainee profile API returns the new BioData fields", async (t) => {
@@ -368,6 +555,7 @@ test("trainee profile API returns the new BioData fields", async (t) => {
     classId: null,
     battalion: "2BN/RPSF",
     employeeNumber: "EMP-123",
+    traineeRollNumber: "000123",
   };
   BioData.findById = () => ({
     select: async () => userData,
@@ -391,4 +579,52 @@ test("trainee profile API returns the new BioData fields", async (t) => {
   assert.equal(response.status, 200);
   assert.equal(body.battalion, "2BN/RPSF");
   assert.equal(body.employeeNumber, "EMP-123");
+  assert.equal(body.traineeRollNumber, "000123");
+});
+
+test("trainees cannot change their generated roll number through profile updates", async (t) => {
+  const originals = {
+    bioFindById: BioData.findById,
+    bioFindByIdAndUpdate: BioData.findByIdAndUpdate,
+  };
+  let updatesReceived;
+  const userData = {
+    _id: "trainee-id",
+    status: "verified",
+    mobileNumber: "5551234567",
+    nameEnglish: "Trainee",
+    classId: null,
+    traineeRollNumber: "000123",
+    mustChangePassword: false,
+  };
+  BioData.findById = () => ({
+    select: async () => userData,
+  });
+  BioData.findByIdAndUpdate = async (id, updates) => {
+    updatesReceived = updates;
+    return { ...userData, ...updates };
+  };
+  t.after(() => {
+    BioData.findById = originals.bioFindById;
+    BioData.findByIdAndUpdate = originals.bioFindByIdAndUpdate;
+  });
+
+  const baseUrl = await startServer(t);
+  const response = await fetch(`${baseUrl}/api/user/profile`, {
+    method: "PUT",
+    headers: {
+      authorization: `Bearer ${jwt.sign(
+        { userId: "trainee-id", role: "user" },
+        process.env.JWT_SECRET,
+        { expiresIn: "1h" },
+      )}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ traineeRollNumber: "999999" }),
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(updatesReceived, {});
+  assert.equal(body.user.traineeRollNumber, "000123");
 });

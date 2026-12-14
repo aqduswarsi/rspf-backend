@@ -385,7 +385,7 @@ router.get("/education/exam/results", async (req, res) => {
     const results = await ExamResult.find(filter)
       .populate(
         "userId",
-        "nameEnglish rollNumber mobileNumber presentAddress category",
+        "nameEnglish traineeRollNumber rollNumber mobileNumber presentAddress category",
       )
       .populate("courseId", "name")
       .populate("subjectId", "name")
@@ -402,7 +402,7 @@ router.get("/education/exam/results/:id", async (req, res) => {
     const result = await ExamResult.findById(req.params.id)
       .populate(
         "userId",
-        "nameEnglish rollNumber mobileNumber presentAddress category",
+        "nameEnglish traineeRollNumber rollNumber mobileNumber presentAddress category",
       )
       .populate("courseId", "name")
       .populate("subjectId", "name");
@@ -465,7 +465,7 @@ router.put("/education/exam/results/:id", async (req, res) => {
     const populated = await ExamResult.findById(result._id)
       .populate(
         "userId",
-        "nameEnglish rollNumber mobileNumber presentAddress category",
+        "nameEnglish traineeRollNumber rollNumber mobileNumber presentAddress category",
       )
       .populate("courseId", "name")
       .populate("subjectId", "name");

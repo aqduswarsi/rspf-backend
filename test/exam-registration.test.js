@@ -96,7 +96,7 @@ const queryWithValue = (value) => {
   return query;
 };
 
-test("exam registration defaults preserve old exams and roll number belongs to the registration", () => {
+test("exam registration defaults preserve old exams without a per-exam roll number", () => {
   assert.equal(Exam.schema.path("registrationRequired").defaultValue, false);
   assert.deepEqual(Exam.schema.path("examType").enumValues, [
     "Weekly",
@@ -104,8 +104,9 @@ test("exam registration defaults preserve old exams and roll number belongs to t
     "Supplementary",
   ]);
   assert.notEqual(Exam.schema.path("examType").isRequired, true);
-  assert.equal(ExamRegistration.schema.path("rollNumber").defaultValue, "");
+  assert.equal(ExamRegistration.schema.path("rollNumber"), undefined);
   assert.equal(BioData.schema.path("rollNumber").instance, "String");
+  assert.equal(BioData.schema.path("traineeRollNumber").options.unique, true);
 
   const examStartsAt = new Date("2027-01-20T10:00:00Z");
   assert.equal(
@@ -183,7 +184,6 @@ test("a trainee submits once and resubmits a rejected application on the same re
   ExamRegistration.create = async (data) => {
     application = {
       _id: "eeeeeeeeeeeeeeeeeeeeeeee",
-      rollNumber: "",
       status: "pending",
       ...data,
     };
@@ -220,7 +220,7 @@ test("a trainee submits once and resubmits a rejected application on the same re
   assert.equal(firstResponse.status, 201);
   assert.equal(firstBody.data.traineeName, trainee.nameEnglish);
   assert.equal(firstBody.data.registrationNumber, trainee.registrationNumber);
-  assert.equal(firstBody.data.rollNumber, "");
+  assert.equal(Object.hasOwn(firstBody.data, "rollNumber"), false);
   assert.equal(firstBody.data.status, "pending");
 
   const duplicateResponse = await fetch(url, {

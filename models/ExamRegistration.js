@@ -32,7 +32,6 @@ const examRegistrationSchema = new mongoose.Schema(
     },
     examDate: { type: Date, required: true },
     otherDetails: { type: String, default: "", maxlength: 2000 },
-    rollNumber: { type: String, trim: true, default: "" },
     status: {
       type: String,
       enum: ["pending", "approved", "rejected"],

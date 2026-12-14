@@ -242,10 +242,12 @@ router.post("/public/register", async (req, res) => {
     }
     if (
       Object.prototype.hasOwnProperty.call(req.body, "registrationNumber") ||
+      Object.prototype.hasOwnProperty.call(req.body, "traineeRollNumber") ||
       Object.prototype.hasOwnProperty.call(req.body, "mustChangePassword")
     ) {
       return res.status(400).json({
-        message: "Registration number and password-change status are assigned by an admin",
+        message:
+          "Registration number, trainee roll number, and password-change status are assigned by an admin",
       });
     }
 

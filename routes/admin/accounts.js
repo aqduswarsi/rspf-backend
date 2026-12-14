@@ -17,6 +17,7 @@ const { isValidPassword } = require("../../utils/passwordPolicy");
 const authMiddleware = require("../../middleware/authMiddleware");
 const { validateClassId } = require("../../utils/trainingClassValidation");
 const {
+  assignTraineeRollNumberIfMissing,
   createVerifiedTrainee,
   issueCredentialsForUser,
 } = require("../../utils/traineeCredentials");
@@ -196,11 +197,44 @@ const issueTraineeCredentials = async (req, res) => {
 router.post("/users/:id/issue-credentials", issueTraineeCredentials);
 router.put("/users/:id/password", issueTraineeCredentials);
 
+router.post("/users/:id/generate-roll-number", async (req, res) => {
+  try {
+    const user = await BioData.findById(req.params.id).select(
+      "status traineeRollNumber",
+    );
+    if (!user) return res.status(404).json({ message: "User not found" });
+    if (user.status !== "verified") {
+      return res.status(409).json({
+        message: "Roll numbers can only be generated for verified trainees",
+      });
+    }
+
+    const traineeRollNumber = await assignTraineeRollNumberIfMissing(
+      req.params.id,
+      { expectedStatus: "verified" },
+    );
+    if (!traineeRollNumber) {
+      return res.status(409).json({
+        message: "Trainee status changed. Refresh and retry.",
+      });
+    }
+
+    const data = await BioData.findById(req.params.id).select("-password");
+    res.json({
+      message: "Trainee roll number assigned",
+      data,
+    });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
 router.post("/users", async (req, res) => {
   try {
     if (
       Object.prototype.hasOwnProperty.call(req.body, "password") ||
       Object.prototype.hasOwnProperty.call(req.body, "registrationNumber") ||
+      Object.prototype.hasOwnProperty.call(req.body, "traineeRollNumber") ||
       Object.prototype.hasOwnProperty.call(req.body, "mustChangePassword")
     ) {
       return res.status(400).json({
@@ -271,7 +305,7 @@ router.get("/admin/reattempt-requests", async (req, res) => {
     if (status) filter.status = status;
 
     const requests = await ReattemptRequest.find(filter)
-      .populate("userId", "nameEnglish rollNumber mobileNumber")
+      .populate("userId", "nameEnglish traineeRollNumber rollNumber mobileNumber")
       .populate("examId", "title")
       .sort({ createdAt: -1 });
 
@@ -330,7 +364,7 @@ router.put(
         },
         { new: true },
       )
-        .populate("userId", "nameEnglish rollNumber")
+        .populate("userId", "nameEnglish traineeRollNumber rollNumber")
         .populate("examId", "title");
 
       if (!request)
@@ -412,19 +446,19 @@ router.get("/admin/dashboard", async (req, res) => {
 
     // Recent members (latest 5)
     const recentMembers = await BioData.find()
-      .select("nameEnglish rollNumber zone status photo createdAt")
+      .select("nameEnglish traineeRollNumber rollNumber zone status photo createdAt")
       .sort({ createdAt: -1 })
       .limit(5);
 
     // Recent tickets (latest 3)
     const recentTickets = await SupportTicket.find()
-      .populate("userId", "nameEnglish rollNumber")
+      .populate("userId", "nameEnglish traineeRollNumber rollNumber")
       .sort({ createdAt: -1 })
       .limit(3);
 
     // Recent reattempt requests (latest 3)
     const recentReattempts = await ReattemptRequest.find()
-      .populate("userId", "nameEnglish rollNumber")
+      .populate("userId", "nameEnglish traineeRollNumber rollNumber")
       .populate("examId", "title")
       .sort({ createdAt: -1 })
       .limit(3);

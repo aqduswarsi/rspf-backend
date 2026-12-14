@@ -1,5 +1,7 @@
 const express = require("express");
 const mongoose = require("mongoose");
+const path = require("path");
+const fs = require("fs");
 const BioData = require("../../models/BioData");
 const Course = require("../../models/Course");
 const Event = require("../../models/Event");
@@ -838,5 +840,34 @@ router.delete(
     }
   }
 );
+
+// Admin: kisi trainee ke documents list dekhe
+router.get("/users/:id/documents", async (req, res) => {
+  try {
+    const user = await BioData.findById(req.params.id).select("nameEnglish documents");
+    if (!user) return res.status(404).json({ message: "Trainee not found" });
+    res.json({ name: user.nameEnglish, documents: user.documents || [] });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to fetch documents" });
+  }
+});
+
+// Admin: trainee ka document open/download kare
+router.get("/users/:id/documents/:docId/file", async (req, res) => {
+  try {
+    const user = await BioData.findById(req.params.id).select("documents");
+    const doc = user?.documents?.find((d) => String(d._id) === req.params.docId);
+    if (!doc) return res.status(404).json({ message: "Document not found" });
+
+    const filePath = path.join(__dirname, "..", "..", "private_uploads", "documents", doc.fileName);
+    if (!fs.existsSync(filePath)) return res.status(404).json({ message: "File missing" });
+
+    res.setHeader("Content-Type", doc.mimeType || "application/octet-stream");
+    res.setHeader("Content-Disposition", `inline; filename="${doc.originalName || doc.fileName}"`);
+    res.sendFile(filePath);
+  } catch (err) {
+    res.status(500).json({ message: "Failed to open document" });
+  }
+});
 
 module.exports = router;

@@ -1,6 +1,9 @@
 const express = require("express");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
+const path = require("path");
+const fs = require("fs");
+const { uploadDocuments } = require("../../middleware/uploadDocuments");
 const BioData = require("../../models/BioData");
 const { isValidPassword } = require("../../utils/passwordPolicy");
 const getJwtSecret = require("../../utils/jwtSecret");
@@ -200,5 +203,107 @@ router.get("/user/attendance", async (req, res) => {
     res.status(500).json({ message: "Failed to fetch attendance" });
   }
 });
+
+// 1. Trainee apne documents upload kare (max 5 files)
+router.post(
+  "/documents",
+  uploadDocuments.array("documents", 5),
+  async (req, res) => {
+    try {
+      const traineeId = req.user?._id || req.user?.id || req.user?.userId;
+      if (!traineeId) return res.status(401).json({ message: "Unauthorized" });
+
+      if (!req.files || req.files.length === 0) {
+        return res.status(400).json({ message: "No files uploaded" });
+      }
+
+      let labels = req.body.labels || req.body.label || [];
+      if (typeof labels === "string") {
+        try {
+          labels = JSON.parse(labels);
+        } catch {
+          labels = labels.split(",");
+        }
+      }
+
+      const newDocs = req.files.map((f, idx) => ({
+        label: (Array.isArray(labels) && labels[idx]) || f.originalname || "Document",
+        fileName: f.filename,
+        originalName: f.originalname,
+        mimeType: f.mimetype,
+        size: f.size,
+      }));
+
+      const updated = await BioData.findByIdAndUpdate(
+        traineeId,
+        { $push: { documents: { $each: newDocs } } },
+        { new: true }
+      ).select("documents");
+
+      res.json({ message: "Documents uploaded", documents: updated?.documents || [] });
+    } catch (err) {
+      console.error("Document upload error:", err);
+      res.status(500).json({ message: err.message || "Upload failed" });
+    }
+  }
+);
+
+// 2. Trainee apne documents ki list dekhe
+router.get("/documents", async (req, res) => {
+  try {
+    const traineeId = req.user?._id || req.user?.id || req.user?.userId;
+    if (!traineeId) return res.status(401).json({ message: "Unauthorized" });
+
+    const user = await BioData.findById(traineeId).select("documents");
+    res.json({ documents: user?.documents || [] });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to fetch documents" });
+  }
+});
+
+// 3. Trainee apna document view kare (private, auth required)
+router.get("/documents/:docId/file", async (req, res) => {
+  try {
+    const traineeId = req.user?._id || req.user?.id || req.user?.userId;
+    if (!traineeId) return res.status(401).json({ message: "Unauthorized" });
+
+    const user = await BioData.findById(traineeId).select("documents");
+    const doc = user?.documents?.find((d) => String(d._id) === req.params.docId);
+    if (!doc) return res.status(404).json({ message: "Document not found" });
+
+    const filePath = path.join(__dirname, "..", "..", "private_uploads", "documents", doc.fileName);
+    if (!fs.existsSync(filePath)) return res.status(404).json({ message: "File missing" });
+
+    res.setHeader("Content-Type", doc.mimeType || "application/octet-stream");
+    res.setHeader("Content-Disposition", `inline; filename="${doc.originalName || doc.fileName}"`);
+    res.sendFile(filePath);
+  } catch (err) {
+    res.status(500).json({ message: "Failed to open document" });
+  }
+});
+
+// 4. Trainee apna document delete kare
+router.delete("/documents/:docId", async (req, res) => {
+  try {
+    const traineeId = req.user?._id || req.user?.id || req.user?.userId;
+    if (!traineeId) return res.status(401).json({ message: "Unauthorized" });
+
+    const user = await BioData.findById(traineeId).select("documents");
+    const doc = user?.documents?.find((d) => String(d._id) === req.params.docId);
+    if (!doc) return res.status(404).json({ message: "Document not found" });
+
+    const filePath = path.join(__dirname, "..", "..", "private_uploads", "documents", doc.fileName);
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+
+    await BioData.findByIdAndUpdate(traineeId, {
+      $pull: { documents: { _id: req.params.docId } },
+    });
+
+    res.json({ message: "Document deleted" });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to delete document" });
+  }
+});
+
 
 module.exports = router;

@@ -172,4 +172,16 @@ const bioDataSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
+    // === DOCUMENTS (Private) ===
+    documents: [
+      {
+        label: { type: String, default: "Document" },
+        fileName: { type: String, required: true },
+        originalName: { type: String, default: "" },
+        mimeType: { type: String, default: "" },
+        size: { type: Number, default: 0 },
+        uploadedAt: { type: Date, default: Date.now },
+      },
+    ],
+
 module.exports = mongoose.model("BioData", bioDataSchema);

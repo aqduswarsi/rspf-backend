@@ -28,6 +28,11 @@ const questionSchema = new mongoose.Schema(
       ref: "Course",
       required: true,
     },
+    classId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "TrainingClass",
+      default: null,
+    },
     subjectId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Subject",

@@ -19,6 +19,7 @@ router.post("/education/exam/questions", async (req, res) => {
       optionsHindi,
       correctAnswer,
       courseId,
+      classId,
       subjectId,
     } = req.body;
 
@@ -57,6 +58,21 @@ router.post("/education/exam/questions", async (req, res) => {
       return res
         .status(400)
         .json({ message: "Subject does not belong to this course" });
+    }
+
+    if (classId) {
+      const classValidation = await validateClassId(classId);
+      if (classValidation.error) {
+        return res.status(400).json({ message: classValidation.error });
+      }
+      const isAssigned = (course.classIds || []).some(
+        (id) => id.toString() === classId.toString(),
+      );
+      if (!isAssigned) {
+        return res.status(400).json({
+          message: "Class is not assigned to this course",
+        });
+      }
     }
 
     // Type-specific validation
@@ -100,11 +116,13 @@ router.post("/education/exam/questions", async (req, res) => {
       optionsHindi: Array.isArray(optionsHindi) ? optionsHindi : [],
       correctAnswer: finalAnswer,
       courseId,
+      classId: classId || null,
       subjectId,
     });
 
     const populated = await Question.findById(newQuestion._id)
       .populate("courseId", "name")
+      .populate("classId", "name")
       .populate("subjectId", "name");
 
     res.status(201).json({
@@ -126,6 +144,7 @@ router.put("/education/exam/questions/:id", async (req, res) => {
       optionsHindi,
       correctAnswer,
       courseId,
+      classId,
       subjectId,
     } = req.body;
 
@@ -138,7 +157,32 @@ router.put("/education/exam/questions/:id", async (req, res) => {
     if (optionsHindi !== undefined) updateData.optionsHindi = optionsHindi;
     if (correctAnswer !== undefined) updateData.correctAnswer = correctAnswer;
     if (courseId !== undefined) updateData.courseId = courseId;
+    if (classId !== undefined) updateData.classId = classId || null;
     if (subjectId !== undefined) updateData.subjectId = subjectId;
+
+    if (courseId !== undefined || classId !== undefined) {
+      const existing = await Question.findById(req.params.id);
+      if (!existing) {
+        return res.status(404).json({ message: "Question not found" });
+      }
+      const finalCourseId = courseId || existing.courseId;
+      const finalClassId = classId !== undefined ? classId : existing.classId;
+      const course = await Course.findById(finalCourseId);
+      if (!course) {
+        return res.status(404).json({ message: "Course not found" });
+      }
+      if (finalClassId) {
+        const classValidation = await validateClassId(finalClassId);
+        if (classValidation.error) {
+          return res.status(400).json({ message: classValidation.error });
+        }
+        if (!(course.classIds || []).some((id) => id.toString() === finalClassId.toString())) {
+          return res.status(400).json({
+            message: "Class is not assigned to this course",
+          });
+        }
+      }
+    }
 
     const updated = await Question.findByIdAndUpdate(
       req.params.id,
@@ -148,6 +192,7 @@ router.put("/education/exam/questions/:id", async (req, res) => {
       },
     )
       .populate("courseId", "name")
+      .populate("classId", "name")
       .populate("subjectId", "name");
 
     if (!updated) {

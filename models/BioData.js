@@ -8,6 +8,8 @@ const bioDataSchema = new mongoose.Schema(
     // === 1-2. IDENTITY ===
     rollNumber: String,
     rank: String,
+    battalion: String,
+    employeeNumber: String,
     classId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "TrainingClass",

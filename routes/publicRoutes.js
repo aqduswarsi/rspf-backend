@@ -277,6 +277,8 @@ router.post("/public/register", async (req, res) => {
         id: bioData._id,
         nameEnglish: bioData.nameEnglish,
         mobileNumber: bioData.mobileNumber,
+        battalion: bioData.battalion,
+        employeeNumber: bioData.employeeNumber,
       },
     });
   } catch (err) {
@@ -362,7 +364,7 @@ router.get(
   educationReadAccess,
   async (req, res) => {
     try {
-      const { courseId, subjectId, type } = req.query;
+      const { courseId, subjectId, classId, type } = req.query;
 
       const filter = {};
       if (req.user.role === "user") {
@@ -378,11 +380,15 @@ router.get(
         filter.courseId = courseId;
       }
       if (subjectId) filter.subjectId = subjectId;
+      if (classId) {
+        filter.$or = [{ classId: null }, { classId }];
+      }
       if (type) filter.type = type;
 
       const questions = await Question.find(filter)
         .select("-correctAnswer")
         .populate("courseId", "name")
+        .populate("classId", "name")
         .populate("subjectId", "name")
         .sort({ createdAt: -1 });
 

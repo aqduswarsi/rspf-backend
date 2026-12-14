@@ -1,4 +1,5 @@
 const express = require("express");
+const mongoose = require("mongoose");
 const Course = require("../../models/Course");
 const Subject = require("../../models/Subject");
 const Question = require("../../models/Question");
@@ -16,6 +17,9 @@ const courseHasClass = (course, classId) =>
   Boolean(
     course?.classIds?.some((id) => id.toString() === classId?.toString()),
   );
+const sameId = (left, right) =>
+  (left?._id || left)?.toString() === (right?._id || right)?.toString();
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const reviewExamRegistration = async (registrationId, status, reviewer, adminNote) => {
   const registration = await ExamRegistration.findById(registrationId);
@@ -100,6 +104,123 @@ router.get("/education/exam-registrations", async (req, res) => {
       .populate("userId", "nameEnglish registrationNumber status classId")
       .sort({ createdAt: -1 });
     res.json(registrations);
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.get("/admin/roll-list", async (req, res) => {
+  try {
+    const { classId, courseId, batch, examId } = req.query;
+    for (const [name, value] of Object.entries({ classId, courseId, examId })) {
+      if (value !== undefined && !mongoose.isValidObjectId(value)) {
+        return res.status(400).json({ message: `Invalid ${name}` });
+      }
+    }
+    if (batch !== undefined && typeof batch !== "string") {
+      return res.status(400).json({ message: "Batch must be text" });
+    }
+
+    const selectedClass = classId
+      ? await TrainingClass.findById(classId)
+      : null;
+    if (classId && !selectedClass) {
+      return res.status(404).json({ message: "Class not found" });
+    }
+
+    let selectedCourse = courseId ? await Course.findById(courseId) : null;
+    if (courseId && !selectedCourse) {
+      return res.status(404).json({ message: "Course not found" });
+    }
+    if (selectedCourse && classId && !courseHasClass(selectedCourse, classId)) {
+      return res.status(400).json({
+        message: "Course is not assigned to the selected class",
+      });
+    }
+
+    const exam = examId ? await Exam.findById(examId) : null;
+    if (examId && !exam) {
+      return res.status(404).json({ message: "Exam not found" });
+    }
+
+    if (exam) {
+      if (classId && !sameId(classId, exam.classId)) {
+        return res.status(400).json({
+          message: "Exam does not belong to the selected class",
+        });
+      }
+      if (courseId && !sameId(courseId, exam.courseId)) {
+        return res.status(400).json({
+          message: "Exam does not belong to the selected course",
+        });
+      }
+      selectedCourse = await Course.findById(exam.courseId);
+      if (!courseHasClass(selectedCourse, exam.classId)) {
+        return res.status(409).json({
+          message: "The exam course is no longer assigned to its class",
+        });
+      }
+    }
+
+    const traineeFilter = { status: "verified" };
+    if (exam) {
+      const registrations = await ExamRegistration.find({
+        examId: exam._id,
+        classId: exam.classId,
+        courseId: exam.courseId,
+        status: "approved",
+      }).select("userId");
+      traineeFilter.classId = exam.classId;
+      traineeFilter._id = {
+        $in: registrations.map((registration) => registration.userId),
+      };
+    } else {
+      if (classId) {
+        traineeFilter.classId = classId;
+      } else if (courseId) {
+        traineeFilter.classId = { $in: selectedCourse.classIds || [] };
+      }
+      if (courseId) {
+        traineeFilter.$or = [
+          { enrollmentCourseId: courseId },
+          { enrollmentCourseId: null },
+          { enrollmentCourseId: "" },
+        ];
+      }
+    }
+    if (batch?.trim()) {
+      traineeFilter.enrollmentBatch = new RegExp(
+        `^${escapeRegex(batch.trim())}$`,
+        "i",
+      );
+    }
+
+    const trainees = await BioData.find(traineeFilter)
+      .select(
+        "traineeRollNumber rollNumber registrationNumber enrollmentNumber nameEnglish rank battalion employeeNumber mobileNumber classId enrollmentCourseId enrollmentBatch",
+      )
+      .populate("classId", "name")
+      .populate("enrollmentCourseId", "name")
+      .sort({ nameEnglish: 1 });
+
+    res.json(
+      trainees.map((trainee) => ({
+        traineeRollNumber: trainee.traineeRollNumber || "",
+        rollNumber: trainee.rollNumber || "",
+        registrationNumber: trainee.registrationNumber || "",
+        enrollmentNumber: trainee.enrollmentNumber || "",
+        nameEnglish: trainee.nameEnglish || "",
+        rank: trainee.rank || "",
+        battalion: trainee.battalion || "",
+        employeeNumber: trainee.employeeNumber || "",
+        mobileNumber: trainee.mobileNumber || "",
+        className: trainee.classId?.name || "",
+        courseName: exam
+          ? selectedCourse?.name || ""
+          : trainee.enrollmentCourseId?.name || "",
+        enrollmentBatch: trainee.enrollmentBatch || "",
+      })),
+    );
   } catch (err) {
     res.status(500).json({ message: "Server error", error: err.message });
   }

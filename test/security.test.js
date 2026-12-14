@@ -11,6 +11,7 @@ const Admin = require("../models/Admin");
 const BioData = require("../models/BioData");
 const Course = require("../models/Course");
 const Exam = require("../models/Exam");
+const ExamRegistration = require("../models/ExamRegistration");
 const ExamResult = require("../models/ExamResult");
 const Question = require("../models/Question");
 const ReattemptRequest = require("../models/ReattemptRequest");
@@ -102,6 +103,7 @@ test("the exam list retains rejected reattempt status", async (t) => {
   const originals = {
     bioFindById: BioData.findById,
     examFind: Exam.find,
+    examRegistrationFind: ExamRegistration.find,
     resultFind: ExamResult.find,
     requestFind: ReattemptRequest.find,
   };
@@ -127,6 +129,9 @@ test("the exam list retains rejected reattempt status", async (t) => {
   ExamResult.find = () => ({
     select: async () => [{ examId: "exam-id" }],
   });
+  ExamRegistration.find = () => ({
+    select: async () => [],
+  });
   ReattemptRequest.find = () => ({
     select: async () => [
       { examId: "exam-id", status: "approved", used: false },
@@ -136,6 +141,7 @@ test("the exam list retains rejected reattempt status", async (t) => {
   t.after(() => {
     BioData.findById = originals.bioFindById;
     Exam.find = originals.examFind;
+    ExamRegistration.find = originals.examRegistrationFind;
     ExamResult.find = originals.resultFind;
     ReattemptRequest.find = originals.requestFind;
   });
@@ -417,6 +423,48 @@ test("accounts without a custom password can log in with date of birth (DDMMYYYY
   assert.equal(selectedPassword, true);
 });
 
+test("trainees can log in with a registration number and receive the forced-change flag", async (t) => {
+  const originalFindOne = BioData.findOne;
+  const passwordHash = await bcrypt.hash("temporary-password-123", 4);
+  let lookup;
+  BioData.findOne = (filter) => {
+    lookup = filter;
+    return {
+      select: async () => ({
+        _id: "user-id",
+        registrationNumber: "RPSF-2026-0001",
+        mobileNumber: "9999999990",
+        nameEnglish: "Registration User",
+        status: "verified",
+        password: passwordHash,
+        mustChangePassword: true,
+      }),
+    };
+  };
+  t.after(() => {
+    BioData.findOne = originalFindOne;
+  });
+
+  const baseUrl = await startServer(t, 1);
+  const response = await fetch(`${baseUrl}/api/user/login`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-forwarded-for": "198.51.100.35",
+    },
+    body: JSON.stringify({
+      loginId: "rpsf-2026-0001",
+      password: "temporary-password-123",
+    }),
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(lookup, { registrationNumber: "RPSF-2026-0001" });
+  assert.equal(body.user.registrationNumber, "RPSF-2026-0001");
+  assert.equal(body.user.mustChangePassword, true);
+});
+
 test("a wrong date of birth is rejected with the generic error", async (t) => {
   const originalFindOne = BioData.findOne;
   BioData.findOne = () => ({
@@ -522,7 +570,7 @@ test("user login returns the same generic error for an unknown phone and wrong p
   assert.equal(selectedPassword, true);
 });
 
-test("user login limits each phone number to five failed attempts per fifteen minutes", async (t) => {
+test("user login limits each login ID to five failed attempts per fifteen minutes", async (t) => {
   const originalFindOne = BioData.findOne;
   BioData.findOne = () => ({
     select: async () => null,
@@ -539,16 +587,171 @@ test("user login limits each phone number to five failed attempts per fifteen mi
         "content-type": "application/json",
         "x-forwarded-for": ip,
       },
-      body: JSON.stringify({ phone: "5555555555", password: "wrong-password" }),
+      body: JSON.stringify({
+        loginId: "RPSF-2026-0002",
+        password: "wrong-password",
+      }),
     });
 
   for (let count = 0; count < 5; count += 1) {
     assert.equal((await attempt("198.51.100.40")).status, 400);
   }
 
-  // Sixth failed attempt for the same phone is blocked, even from a new IP.
+  // Sixth failed attempt for the same login ID is blocked, even from a new IP.
   const limitedResponse = await attempt("198.51.100.41");
   assert.equal(limitedResponse.status, 429);
+});
+
+test("user IP limiter allows 200 failures per fifteen minutes, then blocks", async (t) => {
+  const originalFindOne = BioData.findOne;
+  BioData.findOne = () => ({
+    select: async () => null,
+  });
+  t.after(() => {
+    BioData.findOne = originalFindOne;
+  });
+
+  const baseUrl = await startServer(t, 1);
+  const attempt = (index) =>
+    fetch(`${baseUrl}/api/user/login`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-forwarded-for": "198.51.100.56",
+      },
+      body: JSON.stringify({
+        loginId: `SHARED-IP-${String(index).padStart(4, "0")}`,
+        password: "wrong-password",
+      }),
+    });
+
+  for (let index = 0; index < 200; index += 1) {
+    const response = await attempt(index);
+    if (response.status !== 400) {
+      assert.fail(
+        `Attempt ${index + 1} returned ${response.status}: ${await response.text()}`,
+      );
+    }
+  }
+  assert.equal((await attempt(200)).status, 429);
+});
+
+test("successful trainee logins do not count toward the per-IP limit", async (t) => {
+  const originalFindOne = BioData.findOne;
+  const passwordHash = await bcrypt.hash("valid-custom-password", 4);
+  BioData.findOne = () => ({
+    select: async () => ({
+      _id: "user-id",
+      registrationNumber: "RPSF-2026-0003",
+      mobileNumber: "9999999996",
+      nameEnglish: "Test User",
+      status: "verified",
+      password: passwordHash,
+    }),
+  });
+  t.after(() => {
+    BioData.findOne = originalFindOne;
+  });
+
+  const baseUrl = await startServer(t, 1);
+  const attempt = () =>
+    fetch(`${baseUrl}/api/user/login`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-forwarded-for": "198.51.100.57",
+      },
+      body: JSON.stringify({
+        loginId: "RPSF-2026-0003",
+        password: "valid-custom-password",
+      }),
+    });
+
+  for (let index = 0; index < 205; index += 1) {
+    assert.equal((await attempt()).status, 200);
+  }
+});
+
+test("temporary-password accounts can change passwords only with the current password", async (t) => {
+  const originalFindById = BioData.findById;
+  const user = {
+    _id: "user-id",
+    mobileNumber: "9999999998",
+    nameEnglish: "DOB User",
+    status: "verified",
+    dateOfBirth: "1990-01-01",
+    password: "",
+    mustChangePassword: true,
+    async save() {},
+  };
+  BioData.findById = () => ({
+    select: async () => user,
+  });
+  t.after(() => {
+    BioData.findById = originalFindById;
+  });
+
+  const baseUrl = await startServer(t);
+  const headers = {
+    authorization: `Bearer ${tokenFor("user-id", "user")}`,
+    "content-type": "application/json",
+  };
+  const changed = await fetch(`${baseUrl}/api/user/change-password`, {
+    method: "PUT",
+    headers,
+    body: JSON.stringify({
+      currentPassword: "01011990",
+      newPassword: "a-very-long-password",
+      confirmPassword: "a-very-long-password",
+    }),
+  });
+
+  assert.equal(changed.status, 200);
+  assert.equal(await bcrypt.compare("a-very-long-password", user.password), true);
+  assert.equal(user.mustChangePassword, false);
+
+  const rejected = await fetch(`${baseUrl}/api/user/change-password`, {
+    method: "PUT",
+    headers,
+    body: JSON.stringify({
+      currentPassword: "01011990",
+      newPassword: "another-long-password",
+      confirmPassword: "another-long-password",
+    }),
+  });
+  assert.equal(rejected.status, 400);
+});
+
+test("forced password change blocks profile edits but permits reading the profile", async (t) => {
+  const originalFindById = BioData.findById;
+  const user = {
+    _id: "user-id",
+    mobileNumber: "9999999997",
+    nameEnglish: "Temporary User",
+    status: "verified",
+    mustChangePassword: true,
+  };
+  BioData.findById = () => ({
+    select: async () => user,
+  });
+  t.after(() => {
+    BioData.findById = originalFindById;
+  });
+
+  const baseUrl = await startServer(t);
+  const headers = {
+    authorization: `Bearer ${tokenFor("user-id", "user")}`,
+  };
+  const profile = await fetch(`${baseUrl}/api/user/profile`, { headers });
+  const profileEdit = await fetch(`${baseUrl}/api/user/profile`, {
+    method: "PUT",
+    headers: { ...headers, "content-type": "application/json" },
+    body: JSON.stringify({ nameEnglish: "Changed" }),
+  });
+
+  assert.equal(profile.status, 200);
+  assert.equal(profileEdit.status, 403);
+  assert.equal((await profileEdit.json()).mustChangePassword, true);
 });
 
 test("legacy exam submission binds result ownership to the authenticated user", async (t) => {

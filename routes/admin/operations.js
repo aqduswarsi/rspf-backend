@@ -1,5 +1,4 @@
 const express = require("express");
-const bcrypt = require("bcryptjs");
 const BioData = require("../../models/BioData");
 const Event = require("../../models/Event");
 const News = require("../../models/News");
@@ -11,8 +10,8 @@ const Certificate = require("../../models/Certificate");
 const TrainingCertificate = require("../../models/TrainingCertificate");
 const Feedback = require("../../models/Feedback");
 const { computeAverage, getAdminFeedbackPayload } = require("../shared/feedback");
-const { isValidPassword } = require("../../utils/passwordPolicy");
 const { validateClassId } = require("../../utils/trainingClassValidation");
+const { issueCredentialsForUser } = require("../../utils/traineeCredentials");
 
 const router = express.Router();
 
@@ -50,6 +49,16 @@ router.get("/users/:id", async (req, res) => {
 
 router.put("/users/:id", async (req, res) => {
   try {
+    if (
+      Object.prototype.hasOwnProperty.call(req.body, "password") ||
+      Object.prototype.hasOwnProperty.call(req.body, "registrationNumber") ||
+      Object.prototype.hasOwnProperty.call(req.body, "mustChangePassword")
+    ) {
+      return res.status(400).json({
+        message: "Use the credential issuance action to update login credentials",
+      });
+    }
+
     const updates = { ...req.body };
     if (updates.classId !== undefined) {
       const classResult = await validateClassId(updates.classId, true);
@@ -57,15 +66,6 @@ router.put("/users/:id", async (req, res) => {
         return res.status(400).json({ message: classResult.error });
       }
       updates.classId = classResult.classId;
-    }
-
-    if (updates.password !== undefined) {
-      if (!isValidPassword(updates.password)) {
-        return res.status(400).json({
-          message: "Password must be at least 12 characters and no more than 72 UTF-8 bytes",
-        });
-      }
-      updates.password = await bcrypt.hash(updates.password, 12);
     }
 
     const data = await BioData.findByIdAndUpdate(req.params.id, updates, {
@@ -94,13 +94,25 @@ router.patch("/users/:id/accept", async (req, res) => {
       updates.classId = classResult.classId;
     }
 
-    const data = await BioData.findByIdAndUpdate(
-      req.params.id,
+    const result = await issueCredentialsForUser(req.params.id, {
       updates,
-      { new: true },
-    );
-    if (!data) return res.status(404).json({ message: "Not found" });
-    res.json({ message: "User accepted ✅", data });
+      expectedStatus: "unverified",
+    });
+    if (!result) {
+      const user = await BioData.findById(req.params.id).select("status");
+      if (!user) return res.status(404).json({ message: "Not found" });
+      return res.status(409).json({
+        message: "Trainee is already verified or is no longer pending",
+      });
+    }
+
+    const data = result.user.toObject();
+    delete data.password;
+    res.json({
+      message: "User accepted. Temporary credentials are shown only once.",
+      data,
+      credentials: result.credentials,
+    });
   } catch (err) {
     res.status(500).json({ message: "Server error", error: err.message });
   }

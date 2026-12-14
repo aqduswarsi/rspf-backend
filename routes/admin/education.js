@@ -3,11 +3,165 @@ const Course = require("../../models/Course");
 const Subject = require("../../models/Subject");
 const Question = require("../../models/Question");
 const ExamResult = require("../../models/ExamResult");
+const ExamRegistration = require("../../models/ExamRegistration");
+const BioData = require("../../models/BioData");
 const Exam = require("../../models/Exam");
 const TrainingClass = require("../../models/TrainingClass");
 const { validateClassId } = require("../../utils/trainingClassValidation");
+const { validateRegistrationSettings } = require("../../utils/examRegistration");
 
 const router = express.Router();
+
+const courseHasClass = (course, classId) =>
+  Boolean(
+    course?.classIds?.some((id) => id.toString() === classId?.toString()),
+  );
+
+const reviewExamRegistration = async (registrationId, status, reviewer, adminNote) => {
+  const registration = await ExamRegistration.findById(registrationId);
+  if (!registration) return { error: "Registration not found", statusCode: 404 };
+  if (registration.status !== "pending") {
+    return {
+      error: "Only pending registrations can be reviewed. Rejected trainees must resubmit.",
+      statusCode: 409,
+    };
+  }
+
+  const exam = await Exam.findById(registration.examId);
+  if (!exam) return { error: "The linked exam no longer exists", statusCode: 409 };
+
+  const attempted = await ExamResult.findOne({
+    userId: registration.userId,
+    examId: registration.examId,
+  });
+  if (attempted) {
+    return {
+      error: "Registration approval cannot change after an exam attempt",
+      statusCode: 409,
+    };
+  }
+
+  if (status === "approved") {
+    const [trainee, course] = await Promise.all([
+      BioData.findOne({
+        _id: registration.userId,
+        status: "verified",
+        classId: exam.classId,
+      }),
+      Course.findById(exam.courseId),
+    ]);
+    if (!trainee) {
+      return {
+        error: "Trainee must be verified and assigned to this exam's class",
+        statusCode: 409,
+      };
+    }
+    if (!courseHasClass(course, exam.classId)) {
+      return {
+        error: "The exam course is no longer assigned to its class",
+        statusCode: 409,
+      };
+    }
+  }
+
+  const updated = await ExamRegistration.findOneAndUpdate(
+    { _id: registration._id, status: "pending" },
+    {
+      $set: {
+        status,
+        adminNote: adminNote || "",
+        reviewedBy: reviewer,
+        reviewedAt: new Date(),
+      },
+    },
+    { new: true, runValidators: true },
+  );
+  if (!updated) {
+    return {
+      error: "Registration was updated by another admin; refresh and retry",
+      statusCode: 409,
+    };
+  }
+  return { registration: updated };
+};
+
+router.get("/education/exam-registrations", async (req, res) => {
+  try {
+    const { examId, status } = req.query;
+    if (status && !["pending", "approved", "rejected"].includes(status)) {
+      return res.status(400).json({ message: "Invalid registration status" });
+    }
+    const filter = {};
+    if (examId) filter.examId = examId;
+    if (status) filter.status = status;
+
+    const registrations = await ExamRegistration.find(filter)
+      .populate("examId", "title examType startTime classId")
+      .populate("userId", "nameEnglish registrationNumber status classId")
+      .sort({ createdAt: -1 });
+    res.json(registrations);
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.post("/education/exam-registrations/bulk-approve", async (req, res) => {
+  try {
+    const ids = Array.isArray(req.body.ids) ? [...new Set(req.body.ids)] : [];
+    if (ids.length === 0) {
+      return res.status(400).json({ message: "At least one registration is required" });
+    }
+    if (ids.some((id) => typeof id !== "string")) {
+      return res.status(400).json({ message: "Registration IDs must be strings" });
+    }
+
+    const outcomes = await Promise.all(
+      ids.map(async (id) => {
+        const result = await reviewExamRegistration(
+          id,
+          "approved",
+          req.user.email || "admin",
+          "",
+        );
+        return result.error
+          ? { id, error: result.error }
+          : { id, registration: result.registration };
+      }),
+    );
+    const approved = outcomes.filter((outcome) => outcome.registration);
+    const failed = outcomes
+      .filter((outcome) => outcome.error)
+      .map(({ id, error }) => ({ id, error }));
+    res.json({ approved, failed });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.patch("/education/exam-registrations/:id", async (req, res) => {
+  try {
+    const { status, adminNote } = req.body;
+    if (!["approved", "rejected"].includes(status)) {
+      return res.status(400).json({ message: "Status must be approved or rejected" });
+    }
+    if (adminNote !== undefined && typeof adminNote !== "string") {
+      return res.status(400).json({ message: "Admin note must be text" });
+    }
+
+    const result = await reviewExamRegistration(
+      req.params.id,
+      status,
+      req.user.email || "admin",
+      adminNote?.trim() || "",
+    );
+    if (result.error) {
+      return res.status(result.statusCode).json({ message: result.error });
+    }
+    res.json({ data: result.registration });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
 
 router.post("/education/exam/questions", async (req, res) => {
   try {
@@ -345,6 +499,10 @@ router.post("/education/exams", async (req, res) => {
       questionIds,
       startTime,
       endTime, // 👈 NEW
+      examType,
+      registrationRequired,
+      registrationOpenAt,
+      registrationCloseAt,
     } = req.body;
 
     if (!title || !title.trim()) {
@@ -366,10 +524,30 @@ router.post("/education/exams", async (req, res) => {
         .status(400)
         .json({ message: "Start time and End time are required" });
     }
-    if (new Date(startTime) >= new Date(endTime)) {
+    if (
+      Number.isNaN(new Date(startTime).getTime()) ||
+      Number.isNaN(new Date(endTime).getTime()) ||
+      new Date(startTime) >= new Date(endTime)
+    ) {
       return res
         .status(400)
         .json({ message: "End time must be after Start time" });
+    }
+    if (
+      registrationRequired !== undefined &&
+      typeof registrationRequired !== "boolean"
+    ) {
+      return res.status(400).json({ message: "registrationRequired must be a boolean" });
+    }
+    const registrationSettingsError = validateRegistrationSettings({
+      examType,
+      registrationRequired: registrationRequired === true,
+      registrationOpenAt,
+      registrationCloseAt,
+      startTime,
+    });
+    if (registrationSettingsError) {
+      return res.status(400).json({ message: registrationSettingsError });
     }
 
     const course = await Course.findById(courseId);
@@ -401,6 +579,7 @@ router.post("/education/exams", async (req, res) => {
     const exam = await Exam.create({
       title: title.trim(),
       description: description || "",
+      ...(examType ? { examType } : {}),
       courseId,
       classId: classResult.classId,
       subjectId,
@@ -409,6 +588,13 @@ router.post("/education/exams", async (req, res) => {
       questionIds: Array.isArray(questionIds) ? questionIds : [],
       startTime: new Date(startTime), // 👈 NEW
       endTime: new Date(endTime), // 👈 NEW
+      registrationRequired: registrationRequired === true,
+      ...(registrationOpenAt
+        ? { registrationOpenAt: new Date(registrationOpenAt) }
+        : {}),
+      ...(registrationCloseAt
+        ? { registrationCloseAt: new Date(registrationCloseAt) }
+        : {}),
       createdBy: req.user.email || "admin",
     });
 
@@ -477,6 +663,10 @@ router.put("/education/exams/:id", async (req, res) => {
       startTime,
       endTime, // 👈 NEW
       classId,
+      examType,
+      registrationRequired,
+      registrationOpenAt,
+      registrationCloseAt,
     } = req.body;
 
     const existingExam = await Exam.findById(req.params.id);
@@ -493,6 +683,51 @@ router.put("/education/exams/:id", async (req, res) => {
     if (isActive !== undefined) updateData.isActive = isActive;
     if (startTime !== undefined) updateData.startTime = new Date(startTime); // 👈 NEW
     if (endTime !== undefined) updateData.endTime = new Date(endTime); // 👈 NEW
+    if (examType !== undefined) updateData.examType = examType || null;
+    if (registrationRequired !== undefined) {
+      if (typeof registrationRequired !== "boolean") {
+        return res.status(400).json({
+          message: "registrationRequired must be a boolean",
+        });
+      }
+      updateData.registrationRequired = registrationRequired;
+    }
+
+    const nextStartTime = startTime === undefined ? existingExam.startTime : startTime;
+    const nextExamType = examType === undefined ? existingExam.examType : examType;
+    const nextRegistrationRequired =
+      registrationRequired === undefined
+        ? existingExam.registrationRequired === true
+        : registrationRequired;
+    const nextRegistrationOpenAt =
+      registrationOpenAt === undefined
+        ? existingExam.registrationOpenAt
+        : registrationOpenAt || null;
+    const nextRegistrationCloseAt =
+      registrationCloseAt === undefined
+        ? existingExam.registrationCloseAt
+        : registrationCloseAt || null;
+
+    const registrationSettingsError = validateRegistrationSettings({
+      examType: nextExamType,
+      registrationRequired: nextRegistrationRequired,
+      registrationOpenAt: nextRegistrationOpenAt,
+      registrationCloseAt: nextRegistrationCloseAt,
+      startTime: nextStartTime,
+    });
+    if (registrationSettingsError) {
+      return res.status(400).json({ message: registrationSettingsError });
+    }
+    if (registrationOpenAt !== undefined) {
+      updateData.registrationOpenAt = nextRegistrationOpenAt
+        ? new Date(nextRegistrationOpenAt)
+        : null;
+    }
+    if (registrationCloseAt !== undefined) {
+      updateData.registrationCloseAt = nextRegistrationCloseAt
+        ? new Date(nextRegistrationCloseAt)
+        : null;
+    }
     if (classId !== undefined) {
       const classResult = await validateClassId(classId);
       if (classResult.error) {
@@ -512,8 +747,12 @@ router.put("/education/exams/:id", async (req, res) => {
       updateData.classId = classResult.classId;
     }
 
-    // 👇 NEW: Validate when both values are provided
-    if (startTime && endTime && new Date(startTime) >= new Date(endTime)) {
+    const nextEndTime = endTime === undefined ? existingExam.endTime : endTime;
+    if (
+      Number.isNaN(new Date(nextStartTime).getTime()) ||
+      Number.isNaN(new Date(nextEndTime).getTime()) ||
+      new Date(nextStartTime) >= new Date(nextEndTime)
+    ) {
       return res
         .status(400)
         .json({ message: "End time must be after Start time" });

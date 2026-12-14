@@ -6,7 +6,9 @@ const Question = require("../../models/Question");
 const ExamResult = require("../../models/ExamResult");
 const ReattemptRequest = require("../../models/ReattemptRequest");
 const Exam = require("../../models/Exam");
+const ExamRegistration = require("../../models/ExamRegistration");
 const authMiddleware = require("../../middleware/authMiddleware");
+const { isRegistrationWindowOpen } = require("../../utils/examRegistration");
 
 const router = express.Router();
 
@@ -176,6 +178,200 @@ router.post(
   }
 });
 
+router.get("/user/exam-registrations", async (req, res) => {
+  try {
+    const trainee = await BioData.findById(req.user.userId).select(
+      "nameEnglish registrationNumber status classId",
+    );
+    if (!trainee || trainee.status !== "verified") {
+      return res.status(403).json({ message: "Only verified trainees can register" });
+    }
+    if (!trainee.classId) {
+      return res.json({
+        traineeName: trainee.nameEnglish || "",
+        registrationNumber: trainee.registrationNumber || "",
+        forms: [],
+      });
+    }
+
+    const [applications, approvedReattempts] = await Promise.all([
+      ExamRegistration.find({ userId: req.user.userId }).select(
+        "examId status otherDetails adminNote reviewedAt",
+      ),
+      ReattemptRequest.find({
+        userId: req.user.userId,
+        status: "approved",
+      }).select("examId"),
+    ]);
+    const applicationByExam = new Map(
+      applications.map((application) => [
+        application.examId.toString(),
+        application,
+      ]),
+    );
+    const now = new Date();
+    const exams = await Exam.find({
+      classId: trainee.classId,
+      isActive: true,
+      registrationRequired: true,
+      _id: {
+        $nin: approvedReattempts.map((request) => request.examId),
+      },
+      $or: [
+        { registrationOpenAt: { $lte: now }, registrationCloseAt: { $gt: now } },
+        { _id: { $in: applications.map((application) => application.examId) } },
+      ],
+    })
+      .populate("courseId", "name classIds")
+      .sort({ registrationOpenAt: -1 });
+
+    const forms = exams
+      .filter((exam) => courseHasClass(exam.courseId, trainee.classId))
+      .map((exam) => {
+        const application = applicationByExam.get(exam._id.toString());
+        return {
+          examId: exam._id,
+          title: exam.title,
+          examType: exam.examType,
+          examDate: exam.startTime,
+          courseName: exam.courseId?.name || "",
+          registrationOpenAt: exam.registrationOpenAt,
+          registrationCloseAt: exam.registrationCloseAt,
+          windowOpen: isRegistrationWindowOpen(exam, now),
+          registration: application
+            ? {
+                status: application.status,
+                otherDetails: application.otherDetails,
+                adminNote: application.adminNote,
+                reviewedAt: application.reviewedAt,
+              }
+            : null,
+        };
+      });
+
+    res.json({
+      traineeName: trainee.nameEnglish || "",
+      registrationNumber: trainee.registrationNumber || "",
+      forms,
+    });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+router.post("/user/exams/:id/registration", async (req, res) => {
+  try {
+    if (typeof req.body.otherDetails !== "string" && req.body.otherDetails !== undefined) {
+      return res.status(400).json({ message: "Other details must be text" });
+    }
+    const otherDetails = (req.body.otherDetails || "").trim();
+    if (otherDetails.length > 2000) {
+      return res.status(400).json({ message: "Other details cannot exceed 2000 characters" });
+    }
+
+    const trainee = await BioData.findById(req.user.userId).select(
+      "nameEnglish registrationNumber status classId",
+    );
+    if (!trainee || trainee.status !== "verified") {
+      return res.status(403).json({ message: "Only verified trainees can register" });
+    }
+    if (!trainee.registrationNumber) {
+      return res.status(400).json({
+        message:
+          "Your trainee profile has no registration number. Please contact an administrator before applying.",
+      });
+    }
+    if (!otherDetails) {
+      return res.status(400).json({ message: "Other details are required" });
+    }
+    if (!trainee.classId) {
+      return res.status(403).json({ message: "Your account has no assigned class" });
+    }
+
+    const now = new Date();
+    const exam = await Exam.findOne({
+      _id: req.params.id,
+      classId: trainee.classId,
+      isActive: true,
+      registrationRequired: true,
+    }).populate("courseId", "name classIds");
+    if (!exam || !courseHasClass(exam.courseId, trainee.classId)) {
+      return res.status(404).json({ message: "Registration form not found for your class" });
+    }
+    if (!isRegistrationWindowOpen(exam, now)) {
+      return res.status(400).json({ message: "The exam registration window is closed" });
+    }
+
+    const existingResult = await ExamResult.findOne({
+      userId: req.user.userId,
+      examId: exam._id,
+    });
+    if (existingResult) {
+      return res.status(409).json({
+        message: "An exam attempt already exists; a new registration is not allowed",
+      });
+    }
+
+    const registrationData = {
+      traineeName: trainee.nameEnglish || "",
+      registrationNumber: trainee.registrationNumber,
+      classId: trainee.classId,
+      courseId: exam.courseId._id,
+      courseName: exam.courseId.name,
+      examType: exam.examType,
+      examDate: exam.startTime,
+      otherDetails,
+    };
+
+    const existingRegistration = await ExamRegistration.findOne({
+      examId: exam._id,
+      userId: req.user.userId,
+    });
+    if (existingRegistration) {
+      if (existingRegistration.status !== "rejected") {
+        return res.status(409).json({
+          message: "You have already submitted this exam registration",
+        });
+      }
+
+      const updated = await ExamRegistration.findOneAndUpdate(
+        { _id: existingRegistration._id, status: "rejected" },
+        {
+          $set: {
+            ...registrationData,
+            otherDetails,
+            status: "pending",
+            adminNote: "",
+            reviewedBy: "",
+            reviewedAt: null,
+          },
+        },
+        { new: true, runValidators: true },
+      );
+      if (!updated) {
+        return res.status(409).json({
+          message: "Registration changed; refresh and try again",
+        });
+      }
+      return res.json({ message: "Registration resubmitted for review", data: updated });
+    }
+
+    const created = await ExamRegistration.create({
+      examId: exam._id,
+      userId: req.user.userId,
+      ...registrationData,
+    });
+    res.status(201).json({ message: "Registration submitted for review", data: created });
+  } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({
+        message: "You have already submitted this exam registration",
+      });
+    }
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
 router.get("/user/exams/:id", async (req, res) => {
   try {
     if (req.user.role !== "user") {
@@ -212,6 +408,18 @@ router.get("/user/exams/:id", async (req, res) => {
       status: "approved",
       used: { $ne: true },
     });
+    if (exam.registrationRequired && !approvedReattempt) {
+      const approvedRegistration = await ExamRegistration.findOne({
+        userId: req.user.userId,
+        examId: exam._id,
+        status: "approved",
+      });
+      if (!approvedRegistration) {
+        return res.status(403).json({
+          message: "Admin approval of your exam registration is required",
+        });
+      }
+    }
 
     // Time window check - skipped when the user has an approved reattempt
     if (!approvedReattempt) {
@@ -319,6 +527,18 @@ router.post("/user/exams/:id/submit", async (req, res) => {
       status: "approved",
       used: { $ne: true },
     });
+    if (exam.registrationRequired && !approvedReattempt) {
+      const approvedRegistration = await ExamRegistration.findOne({
+        userId: req.user.userId,
+        examId: exam._id,
+        status: "approved",
+      });
+      if (!approvedRegistration) {
+        return res.status(403).json({
+          message: "Admin approval of your exam registration is required",
+        });
+      }
+    }
 
     // Already submitted and no usable reattempt -> block
     if (existingResult && !approvedReattempt) {
@@ -441,9 +661,32 @@ router.get("/user/exams", async (req, res) => {
 
     if (!req.user.classId) return res.json([]);
 
+    const [approvedRegistrations, approvedReattempts] = await Promise.all([
+      ExamRegistration.find({
+        userId: req.user.userId,
+        status: "approved",
+      }).select("examId"),
+      ReattemptRequest.find({
+        userId: req.user.userId,
+        status: "approved",
+        used: { $ne: true },
+      }).select("examId"),
+    ]);
+    const registrationAccessExamIds = [
+      ...new Set(
+        [...approvedRegistrations, ...approvedReattempts]
+          .map((item) => item.examId?.toString())
+          .filter(Boolean),
+      ),
+    ];
+
     const exams = await Exam.find({
       isActive: true,
       classId: req.user.classId,
+      $or: [
+        { registrationRequired: { $ne: true } },
+        { _id: { $in: registrationAccessExamIds } },
+      ],
     })
       .populate("courseId", "name")
       .populate("subjectId", "name")
@@ -520,6 +763,7 @@ router.get("/user/exams", async (req, res) => {
         questionCount: e.questionIds?.length || 0,
         courseName: e.courseId?.name || "",
         subjectName: e.subjectId?.name || "",
+        examType: e.examType || "",
         startTime: e.startTime,
         endTime: e.endTime,
         attempted,

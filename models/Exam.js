@@ -4,6 +4,10 @@ const examSchema = new mongoose.Schema(
   {
     title: { type: String, required: true }, // "STEP 01 — Origin and Concept"
     description: { type: String, default: "" }, // "Direct Selling Basics"
+    examType: {
+      type: String,
+      enum: ["Weekly", "Final", "Supplementary"],
+    },
     courseId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Course",
@@ -26,6 +30,10 @@ const examSchema = new mongoose.Schema(
     // 👇 Naye Fields (Start & End Time)
     startTime: { type: Date, required: true },
     endTime: { type: Date, required: true },
+
+    registrationRequired: { type: Boolean, default: false },
+    registrationOpenAt: { type: Date },
+    registrationCloseAt: { type: Date },
 
     isActive: { type: Boolean, default: true },
     createdBy: { type: String, default: "admin" },

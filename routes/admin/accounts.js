@@ -16,6 +16,10 @@ const Exam = require("../../models/Exam");
 const { isValidPassword } = require("../../utils/passwordPolicy");
 const authMiddleware = require("../../middleware/authMiddleware");
 const { validateClassId } = require("../../utils/trainingClassValidation");
+const {
+  createVerifiedTrainee,
+  issueCredentialsForUser,
+} = require("../../utils/traineeCredentials");
 
 const router = express.Router();
 
@@ -159,30 +163,52 @@ router.delete("/admin/:id", authMiddleware.superAdminOnly, async (req, res) => {
   }
 });
 
-router.put("/users/:id/password", async (req, res) => {
+const issueTraineeCredentials = async (req, res) => {
   try {
-    const { password } = req.body;
-    if (!isValidPassword(password)) {
-      return res.status(400).json({
-        message: "Password must be at least 12 characters and no more than 72 UTF-8 bytes",
+    const result = await issueCredentialsForUser(req.params.id, {
+      expectedStatus: "verified",
+    });
+    if (!result) {
+      const user = await BioData.findById(req.params.id).select("status");
+      if (!user) return res.status(404).json({ message: "User not found" });
+      if (user.status === "verified") {
+        return res.status(409).json({
+          message: "Credentials changed concurrently. Refresh and retry.",
+        });
+      }
+      return res.status(409).json({
+        message: "Credentials can only be issued to verified trainees",
       });
     }
 
-    const user = await BioData.findById(req.params.id);
-    if (!user) return res.status(404).json({ message: "User not found" });
-
-    user.password = await bcrypt.hash(password, 12);
-    await user.save();
-
-    res.json({ message: "User password updated" });
+    const data = result.user.toObject();
+    delete data.password;
+    res.json({
+      message: "Credentials issued. The temporary password is shown only once.",
+      data,
+      credentials: result.credentials,
+    });
   } catch (err) {
     res.status(500).json({ message: "Server error", error: err.message });
   }
-});
+};
+
+router.post("/users/:id/issue-credentials", issueTraineeCredentials);
+router.put("/users/:id/password", issueTraineeCredentials);
 
 router.post("/users", async (req, res) => {
   try {
-    const { password, ...userData } = req.body;
+    if (
+      Object.prototype.hasOwnProperty.call(req.body, "password") ||
+      Object.prototype.hasOwnProperty.call(req.body, "registrationNumber") ||
+      Object.prototype.hasOwnProperty.call(req.body, "mustChangePassword")
+    ) {
+      return res.status(400).json({
+        message: "Credentials are generated automatically for new trainees",
+      });
+    }
+
+    const userData = { ...req.body };
     if (userData.classId !== undefined) {
       const classResult = await validateClassId(userData.classId, true);
       if (classResult.error) {
@@ -191,25 +217,19 @@ router.post("/users", async (req, res) => {
       userData.classId = classResult.classId;
     }
 
-    if (password !== undefined && !isValidPassword(password)) {
-      return res.status(400).json({
-        message: "Password must be at least 12 characters and no more than 72 UTF-8 bytes",
-      });
-    }
-
-    const bioData = await BioData.create({
+    const result = await createVerifiedTrainee({
       ...userData,
-      ...(password ? { password: await bcrypt.hash(password, 12) } : {}),
       status: "verified",
       verifiedBy: req.user.email || "admin",
       verifiedAt: new Date(),
     });
-    const responseData = bioData.toObject();
+    const responseData = result.user.toObject();
     delete responseData.password;
 
     res.status(201).json({
-      message: "BIO Data added successfully ✅",
+      message: "BIO Data added successfully. Credentials are shown only once.",
       data: responseData,
+      credentials: result.credentials,
     });
   } catch (err) {
     res.status(500).json({ message: "Server error", error: err.message });

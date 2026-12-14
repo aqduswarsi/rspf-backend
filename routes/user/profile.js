@@ -1,7 +1,9 @@
 const express = require("express");
 const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
 const BioData = require("../../models/BioData");
 const { isValidPassword } = require("../../utils/passwordPolicy");
+const getJwtSecret = require("../../utils/jwtSecret");
 
 const router = express.Router();
 
@@ -94,9 +96,9 @@ router.put("/user/change-password", async (req, res) => {
     if (req.user.role !== "user")
       return res.status(403).json({ message: "Users only" });
 
-    const { newPassword, confirmPassword } = req.body;
+    const { currentPassword, newPassword, confirmPassword } = req.body;
 
-    if (!newPassword || !confirmPassword)
+    if (!currentPassword || !newPassword || !confirmPassword)
       return res.status(400).json({ message: "All fields required" });
 
     if (newPassword !== confirmPassword)
@@ -107,13 +109,41 @@ router.put("/user/change-password", async (req, res) => {
         message: "Password must be at least 12 characters and no more than 72 UTF-8 bytes",
       });
 
-    const user = await BioData.findById(req.user.userId);
+    const user = await BioData.findById(req.user.userId).select("+password");
     if (!user) return res.status(404).json({ message: "User not found" });
 
+    let currentPasswordMatches = false;
+    if (user.password) {
+      currentPasswordMatches = await bcrypt.compare(
+        currentPassword,
+        user.password,
+      );
+    } else {
+      const parts = String(user.dateOfBirth || "").split("-");
+      const dobPassword =
+        parts.length === 3 ? `${parts[2]}${parts[1]}${parts[0]}` : "";
+      currentPasswordMatches =
+        dobPassword !== "" && currentPassword === dobPassword;
+    }
+    if (!currentPasswordMatches) {
+      return res.status(400).json({ message: "Current password is incorrect" });
+    }
+
     user.password = await bcrypt.hash(newPassword, 12);
+    user.mustChangePassword = false;
     await user.save();
 
-    res.json({ message: "✅ Password updated successfully" });
+    const token = jwt.sign(
+      {
+        userId: user._id,
+        phone: user.mobileNumber,
+        name: user.nameEnglish,
+        role: "user",
+      },
+      getJwtSecret(),
+      { expiresIn: "30d" },
+    );
+    res.json({ message: "✅ Password updated successfully", token });
   } catch (err) {
     res.status(500).json({ message: "Server error", error: err.message });
   }

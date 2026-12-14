@@ -27,23 +27,34 @@ const educationReadAccess = (req, res, next) => {
   });
 };
 
-// Limiter 1: per IP, any outcome (stops one machine hammering many accounts)
+const getTraineeLoginIdentifier = ({ loginId, phone } = {}) =>
+  typeof loginId === "string" && loginId.trim()
+    ? loginId.trim()
+    : typeof phone === "string"
+      ? phone.trim()
+      : "";
+
+// Per IP, failed attempts only; accommodates shared training-centre IPs.
 const loginIpLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 30,
+  limit: 200,
+  skipSuccessfulRequests: true,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { message: "Too many login attempts. Try again in 15 minutes." },
+  message: {
+    message: "Too many failed login attempts. Try again in 15 minutes.",
+  },
 });
 
-// Limiter 2: per phone number, FAILED attempts only (stops DOB guessing)
-const loginPhoneLimiter = rateLimit({
+// Limiter 2: per trainee login ID, FAILED attempts only.
+const loginIdLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 5,
   skipSuccessfulRequests: true,
   standardHeaders: true,
   legacyHeaders: false,
-  keyGenerator: (req) => `phone:${String(req.body?.phone || "").trim()}`,
+  keyGenerator: (req) =>
+    `trainee:${getTraineeLoginIdentifier(req.body).toUpperCase()}`,
   message: { message: "Too many failed attempts. Try again in 15 minutes." },
 });
 
@@ -113,30 +124,32 @@ router.post("/admin/login", adminLoginLimiter, async (req, res) => {
   }
 });
 
-// ---------- USER LOGIN (Phone + custom password, or DOB fallback) ----------
+// ---------- USER LOGIN (Registration number or phone + password/DOB) ----------
 router.post(
   "/user/login",
   loginIpLimiter,
-  loginPhoneLimiter,
+  loginIdLimiter,
   async (req, res) => {
     try {
-      const { phone, password } = req.body;
+      const { password } = req.body;
+      const identifier = getTraineeLoginIdentifier(req.body);
 
       if (
-        typeof phone !== "string" ||
-        !phone.trim() ||
+        !identifier ||
         typeof password !== "string" ||
         !password
       ) {
-        return res.status(400).json({ message: "Phone and password required" });
+        return res.status(400).json({ message: "Login ID and password required" });
       }
       if (Buffer.byteLength(password, "utf8") > 72) {
         return res.status(400).json({ message: "Invalid credentials" });
       }
 
-      const user = await BioData.findOne({ mobileNumber: phone.trim() }).select(
-        "+password",
-      );
+      const registrationNumberPattern = /^RPSF-\d{4}-\d{4,}$/i;
+      const userFilter = registrationNumberPattern.test(identifier)
+        ? { registrationNumber: identifier.toUpperCase() }
+        : { mobileNumber: identifier };
+      const user = await BioData.findOne(userFilter).select("+password");
       if (!user) {
         return res.status(400).json({ message: "Invalid credentials" });
       }
@@ -173,6 +186,8 @@ router.post(
         {
           userId: user._id,
           phone: user.mobileNumber,
+          registrationNumber: user.registrationNumber || "",
+          mustChangePassword: user.mustChangePassword === true,
           name: user.nameEnglish,
           role: "user",
         },
@@ -192,6 +207,8 @@ router.post(
           zone: user.zone,
           status: user.status,
           photo: user.photo,
+          registrationNumber: user.registrationNumber || "",
+          mustChangePassword: user.mustChangePassword === true,
         },
       });
     } catch (err) {
@@ -222,6 +239,14 @@ router.post("/public/register", async (req, res) => {
   try {
     if (Object.prototype.hasOwnProperty.call(req.body, "classId")) {
       return res.status(400).json({ message: "Class can only be assigned by an admin" });
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(req.body, "registrationNumber") ||
+      Object.prototype.hasOwnProperty.call(req.body, "mustChangePassword")
+    ) {
+      return res.status(400).json({
+        message: "Registration number and password-change status are assigned by an admin",
+      });
     }
 
     const { nameEnglish, mobileNumber, declarationAccepted, password } =

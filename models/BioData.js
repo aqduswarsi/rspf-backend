@@ -10,6 +10,8 @@ const bioDataSchema = new mongoose.Schema(
     rank: String,
     battalion: String,
     employeeNumber: String,
+    registrationNumber: { type: String, trim: true, unique: true, sparse: true },
+    mustChangePassword: { type: Boolean, default: false },
     classId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "TrainingClass",

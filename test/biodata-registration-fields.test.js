@@ -9,6 +9,7 @@ const test = require("node:test");
 
 const Admin = require("../models/Admin");
 const BioData = require("../models/BioData");
+const EnrollmentSequence = require("../models/EnrollmentSequence");
 const RegistrationSequence = require("../models/RegistrationSequence");
 const TraineeRollSequence = require("../models/TraineeRollSequence");
 const apiRoutes = require("../routes/api");
@@ -183,6 +184,7 @@ test("admin verification assigns a one-time credential pair and forces password 
     bioFindOneAndUpdate: BioData.findOneAndUpdate,
     sequenceFindOneAndUpdate: RegistrationSequence.findOneAndUpdate,
     rollSequenceFindOneAndUpdate: TraineeRollSequence.findOneAndUpdate,
+    enrollmentSequenceFindOneAndUpdate: EnrollmentSequence.findOneAndUpdate,
   };
   const pendingUser = {
     _id: "trainee-id",
@@ -192,6 +194,7 @@ test("admin verification assigns a one-time credential pair and forces password 
   let savedCredentials;
   let sequence = 0;
   let rollSequence = 0;
+  let enrollmentSequence = 0;
   Admin.findById = () => ({
     select: async () => ({
       role: "admin",
@@ -220,6 +223,9 @@ test("admin verification assigns a one-time credential pair and forces password 
   TraineeRollSequence.findOneAndUpdate = async () => ({
     sequence: ++rollSequence,
   });
+  EnrollmentSequence.findOneAndUpdate = async () => ({
+    sequence: ++enrollmentSequence,
+  });
   t.after(() => {
     Admin.findById = originals.adminFindById;
     BioData.findById = originals.bioFindById;
@@ -228,6 +234,8 @@ test("admin verification assigns a one-time credential pair and forces password 
       originals.sequenceFindOneAndUpdate;
     TraineeRollSequence.findOneAndUpdate =
       originals.rollSequenceFindOneAndUpdate;
+    EnrollmentSequence.findOneAndUpdate =
+      originals.enrollmentSequenceFindOneAndUpdate;
   });
 
   const baseUrl = await startServer(t);
@@ -255,6 +263,8 @@ test("admin verification assigns a one-time credential pair and forces password 
   );
   assert.equal(savedCredentials.mustChangePassword, true);
   assert.equal(savedCredentials.traineeRollNumber, "000001");
+  assert.match(savedCredentials.enrollmentNumber, /^RPSF-ENR-\d{4}-0001$/);
+  assert.ok(savedCredentials.joiningDate instanceof Date);
   assert.equal(body.data.traineeRollNumber, "000001");
   assert.equal(body.data.password, undefined);
 });
@@ -394,10 +404,12 @@ test("admin-created trainee response includes battalion and employee number", as
     bioCreate: BioData.create,
     sequenceFindOneAndUpdate: RegistrationSequence.findOneAndUpdate,
     rollSequenceFindOneAndUpdate: TraineeRollSequence.findOneAndUpdate,
+    enrollmentSequenceFindOneAndUpdate: EnrollmentSequence.findOneAndUpdate,
   };
   let savedData;
   let sequence = 0;
   let rollSequence = 0;
+  let enrollmentSequence = 0;
   Admin.findById = () => ({
     select: async () => ({
       role: "admin",
@@ -413,12 +425,17 @@ test("admin-created trainee response includes battalion and employee number", as
   TraineeRollSequence.findOneAndUpdate = async () => ({
     sequence: ++rollSequence,
   });
+  EnrollmentSequence.findOneAndUpdate = async () => ({
+    sequence: ++enrollmentSequence,
+  });
   t.after(() => {
     Admin.findById = originals.adminFindById;
     BioData.create = originals.bioCreate;
     RegistrationSequence.findOneAndUpdate = originals.sequenceFindOneAndUpdate;
     TraineeRollSequence.findOneAndUpdate =
       originals.rollSequenceFindOneAndUpdate;
+    EnrollmentSequence.findOneAndUpdate =
+      originals.enrollmentSequenceFindOneAndUpdate;
   });
 
   const baseUrl = await startServer(t);
@@ -445,6 +462,8 @@ test("admin-created trainee response includes battalion and employee number", as
   assert.equal(savedData.employeeNumber, "EMP-789");
   assert.match(savedData.registrationNumber, /^RPSF-\d{4}-0001$/);
   assert.equal(savedData.traineeRollNumber, "000001");
+  assert.match(savedData.enrollmentNumber, /^RPSF-ENR-\d{4}-0001$/);
+  assert.ok(savedData.joiningDate instanceof Date);
   assert.equal(savedData.mustChangePassword, true);
   assert.equal(
     body.credentials.registrationNumber,
@@ -557,9 +576,17 @@ test("trainee profile API returns the new BioData fields", async (t) => {
     employeeNumber: "EMP-123",
     traineeRollNumber: "000123",
   };
-  BioData.findById = () => ({
-    select: async () => userData,
-  });
+  BioData.findById = () => {
+    const query = {
+      populate() {
+        return query;
+      },
+      then(resolve, reject) {
+        return Promise.resolve(userData).then(resolve, reject);
+      },
+    };
+    return { select: () => query };
+  };
   t.after(() => {
     BioData.findById = originalFindById;
   });

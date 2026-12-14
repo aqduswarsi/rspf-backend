@@ -13,7 +13,9 @@ router.get("/user/profile", async (req, res) => {
       return res.status(403).json({ message: "Only users can access this" });
     }
 
-    const user = await BioData.findById(req.user.userId).select("-password");
+    const user = await BioData.findById(req.user.userId)
+      .select("-password")
+      .populate("enrollmentCourseId", "name");
     if (!user) {
       return res.status(404).json({ message: "User not found" });
     }

@@ -3,6 +3,7 @@ const { randomInt } = require("node:crypto");
 const BioData = require("../models/BioData");
 const RegistrationSequence = require("../models/RegistrationSequence");
 const TraineeRollSequence = require("../models/TraineeRollSequence");
+const { generateEnrollmentNumber } = require("./traineeEnrollment");
 
 const TEMP_PASSWORD_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
 const TRAINEE_ROLL_SEQUENCE_ID = "trainee-roll-number";
@@ -121,7 +122,7 @@ const issueCredentialsForUser = async (
   { updates = {}, expectedStatus } = {},
 ) => {
   const currentUser = await BioData.findById(userId).select(
-    "registrationNumber traineeRollNumber status +password",
+    "registrationNumber traineeRollNumber enrollmentNumber joiningDate status +password",
   );
   if (!currentUser) return null;
   if (expectedStatus && currentUser.status !== expectedStatus) return null;
@@ -133,6 +134,10 @@ const issueCredentialsForUser = async (
     expectedStatus === "unverified" && !currentUser.traineeRollNumber
       ? await generateTraineeRollNumber()
       : "";
+  const generatedEnrollmentNumber =
+    expectedStatus === "unverified" && !currentUser.enrollmentNumber
+      ? await generateEnrollmentNumber()
+      : "";
   const temporaryPassword = generateTemporaryPassword();
   const password = await bcrypt.hash(temporaryPassword, 12);
   const filter = { _id: userId };
@@ -142,6 +147,9 @@ const issueCredentialsForUser = async (
     : [{ password: "" }, { password: { $exists: false } }];
   if (generatedTraineeRollNumber) {
     filter.traineeRollNumber = { $in: [null, ""] };
+  }
+  if (generatedEnrollmentNumber) {
+    filter.enrollmentNumber = { $in: [null, ""] };
   }
 
   const user = await BioData.findOneAndUpdate(
@@ -154,6 +162,13 @@ const issueCredentialsForUser = async (
         mustChangePassword: true,
         ...(generatedTraineeRollNumber
           ? { traineeRollNumber: generatedTraineeRollNumber }
+          : {}),
+        ...(generatedEnrollmentNumber
+          ? {
+              enrollmentNumber: generatedEnrollmentNumber,
+              joiningDate:
+                updates.joiningDate || currentUser.joiningDate || new Date(),
+            }
           : {}),
       },
     },
@@ -172,16 +187,20 @@ const issueCredentialsForUser = async (
 };
 
 const createVerifiedTrainee = async (userData) => {
-  const [registrationNumber, traineeRollNumber] = await Promise.all([
-    generateRegistrationNumber(),
-    generateTraineeRollNumber(),
-  ]);
+  const [registrationNumber, traineeRollNumber, enrollmentNumber] =
+    await Promise.all([
+      generateRegistrationNumber(),
+      generateTraineeRollNumber(),
+      generateEnrollmentNumber(),
+    ]);
   const temporaryPassword = generateTemporaryPassword();
   const password = await bcrypt.hash(temporaryPassword, 12);
   const user = await BioData.create({
     ...userData,
     registrationNumber,
     traineeRollNumber,
+    enrollmentNumber,
+    joiningDate: userData.joiningDate || new Date(),
     password,
     mustChangePassword: true,
   });

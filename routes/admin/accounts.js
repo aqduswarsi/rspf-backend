@@ -1,4 +1,5 @@
 const express = require("express");
+const mongoose = require("mongoose");
 const bcrypt = require("bcryptjs");
 const Admin = require("../../models/Admin");
 const BioData = require("../../models/BioData");
@@ -16,6 +17,7 @@ const Exam = require("../../models/Exam");
 const { isValidPassword } = require("../../utils/passwordPolicy");
 const authMiddleware = require("../../middleware/authMiddleware");
 const { validateClassId } = require("../../utils/trainingClassValidation");
+const { assignEnrollmentNumberIfMissing } = require("../../utils/traineeEnrollment");
 const {
   assignTraineeRollNumberIfMissing,
   createVerifiedTrainee,
@@ -197,6 +199,38 @@ const issueTraineeCredentials = async (req, res) => {
 router.post("/users/:id/issue-credentials", issueTraineeCredentials);
 router.put("/users/:id/password", issueTraineeCredentials);
 
+router.post("/users/:id/assign-enrollment-number", async (req, res) => {
+  try {
+    const user = await BioData.findById(req.params.id).select(
+      "status enrollmentNumber",
+    );
+    if (!user) return res.status(404).json({ message: "User not found" });
+    if (user.status !== "verified") {
+      return res.status(409).json({
+        message: "Enrollment numbers can only be assigned to verified trainees",
+      });
+    }
+
+    const enrollmentNumber = await assignEnrollmentNumberIfMissing(
+      req.params.id,
+      { expectedStatus: "verified" },
+    );
+    if (!enrollmentNumber) {
+      return res.status(409).json({
+        message: "Trainee status changed. Refresh and retry.",
+      });
+    }
+
+    const data = await BioData.findById(req.params.id).select("-password");
+    res.json({
+      message: "Enrollment number assigned",
+      data,
+    });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
 router.post("/users/:id/generate-roll-number", async (req, res) => {
   try {
     const user = await BioData.findById(req.params.id).select(
@@ -235,6 +269,7 @@ router.post("/users", async (req, res) => {
       Object.prototype.hasOwnProperty.call(req.body, "password") ||
       Object.prototype.hasOwnProperty.call(req.body, "registrationNumber") ||
       Object.prototype.hasOwnProperty.call(req.body, "traineeRollNumber") ||
+      Object.prototype.hasOwnProperty.call(req.body, "enrollmentNumber") ||
       Object.prototype.hasOwnProperty.call(req.body, "mustChangePassword")
     ) {
       return res.status(400).json({
@@ -249,6 +284,63 @@ router.post("/users", async (req, res) => {
         return res.status(400).json({ message: classResult.error });
       }
       userData.classId = classResult.classId;
+    }
+
+    if (userData.joiningDate !== undefined) {
+      if (userData.joiningDate === null || userData.joiningDate === "") {
+        userData.joiningDate = null;
+      } else {
+        const joiningDateValue = userData.joiningDate;
+        if (typeof joiningDateValue !== "string") {
+          return res.status(400).json({ message: "Joining date is invalid" });
+        }
+        const joiningDate = new Date(joiningDateValue);
+        const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(joiningDateValue);
+        if (
+          Number.isNaN(joiningDate.getTime()) ||
+          (isDateOnly &&
+            joiningDate.toISOString().slice(0, 10) !== joiningDateValue)
+        ) {
+          return res.status(400).json({ message: "Joining date is invalid" });
+        }
+        userData.joiningDate = joiningDate;
+      }
+    }
+
+    if (typeof userData.enrollmentBatch === "string") {
+      userData.enrollmentBatch = userData.enrollmentBatch.trim();
+    } else if (userData.enrollmentBatch !== undefined) {
+      return res.status(400).json({ message: "Batch must be text" });
+    }
+
+    if (userData.enrollmentCourseId === "") {
+      userData.enrollmentCourseId = null;
+    }
+    if (userData.enrollmentCourseId) {
+      if (!mongoose.isValidObjectId(userData.enrollmentCourseId)) {
+        return res.status(400).json({ message: "Invalid enrollment course" });
+      }
+      if (!userData.classId) {
+        return res.status(400).json({
+          message: "Assign a class before assigning an enrollment course",
+        });
+      }
+      const course = await Course.findById(userData.enrollmentCourseId).select(
+        "classIds",
+      );
+      if (!course) {
+        return res.status(400).json({ message: "Enrollment course not found" });
+      }
+      if (
+        !(course.classIds || []).some(
+          (classId) => classId.toString() === userData.classId.toString(),
+        )
+      ) {
+        return res.status(400).json({
+          message: "Enrollment course must be assigned to the trainee's class",
+        });
+      }
+      userData.enrollmentCourseId = course._id;
     }
 
     const result = await createVerifiedTrainee({

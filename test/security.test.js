@@ -731,9 +731,17 @@ test("forced password change blocks profile edits but permits reading the profil
     status: "verified",
     mustChangePassword: true,
   };
-  BioData.findById = () => ({
-    select: async () => user,
-  });
+  BioData.findById = () => {
+    const query = {
+      populate() {
+        return query;
+      },
+      then(resolve, reject) {
+        return Promise.resolve(user).then(resolve, reject);
+      },
+    };
+    return { select: () => query };
+  };
   t.after(() => {
     BioData.findById = originalFindById;
   });

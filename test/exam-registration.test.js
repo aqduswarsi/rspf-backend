@@ -41,7 +41,17 @@ test("trainee exam page startup endpoints are served by user routes", async (t) 
     nameEnglish: "Trainee One",
     registrationNumber: "RPSF-2026-0001",
   };
-  BioData.findById = () => ({ select: async () => trainee });
+  BioData.findById = () => {
+    const query = {
+      populate() {
+        return query;
+      },
+      then(resolve, reject) {
+        return Promise.resolve(trainee).then(resolve, reject);
+      },
+    };
+    return { select: () => query };
+  };
   ReattemptRequest.find = () => {
     const query = {
       populate() {

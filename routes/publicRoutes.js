@@ -243,11 +243,15 @@ router.post("/public/register", async (req, res) => {
     if (
       Object.prototype.hasOwnProperty.call(req.body, "registrationNumber") ||
       Object.prototype.hasOwnProperty.call(req.body, "traineeRollNumber") ||
+      Object.prototype.hasOwnProperty.call(req.body, "enrollmentNumber") ||
+      Object.prototype.hasOwnProperty.call(req.body, "joiningDate") ||
+      Object.prototype.hasOwnProperty.call(req.body, "enrollmentCourseId") ||
+      Object.prototype.hasOwnProperty.call(req.body, "enrollmentBatch") ||
       Object.prototype.hasOwnProperty.call(req.body, "mustChangePassword")
     ) {
       return res.status(400).json({
         message:
-          "Registration number, trainee roll number, and password-change status are assigned by an admin",
+          "Registration and enrollment details are assigned by an administrator",
       });
     }
 

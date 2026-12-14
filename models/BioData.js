@@ -18,6 +18,15 @@ const bioDataSchema = new mongoose.Schema(
     battalion: String,
     employeeNumber: String,
     registrationNumber: { type: String, trim: true, unique: true, sparse: true },
+    // Optional for legacy trainees; course is class-linked and batch remains free text.
+    enrollmentNumber: { type: String, trim: true, unique: true, sparse: true },
+    joiningDate: { type: Date, default: null },
+    enrollmentCourseId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Course",
+      default: null,
+    },
+    enrollmentBatch: { type: String, trim: true, default: "" },
     mustChangePassword: { type: Boolean, default: false },
     classId: {
       type: mongoose.Schema.Types.ObjectId,

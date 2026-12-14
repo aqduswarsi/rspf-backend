@@ -842,7 +842,7 @@ router.delete(
 );
 
 // Admin: kisi trainee ke documents list dekhe
-router.get("/users/:id/documents", async (req, res) => {
+router.get(["/users/:id/documents", "/admin/users/:id/documents"], async (req, res) => {
   try {
     const user = await BioData.findById(req.params.id).select("nameEnglish documents");
     if (!user) return res.status(404).json({ message: "Trainee not found" });
@@ -853,7 +853,12 @@ router.get("/users/:id/documents", async (req, res) => {
 });
 
 // Admin: trainee ka document open/download kare
-router.get("/users/:id/documents/:docId/file", async (req, res) => {
+router.get(
+  [
+    "/users/:id/documents/:docId/file",
+    "/admin/users/:id/documents/:docId/file",
+  ],
+  async (req, res) => {
   try {
     const user = await BioData.findById(req.params.id).select("documents");
     const doc = user?.documents?.find((d) => String(d._id) === req.params.docId);
@@ -868,6 +873,7 @@ router.get("/users/:id/documents/:docId/file", async (req, res) => {
   } catch (err) {
     res.status(500).json({ message: "Failed to open document" });
   }
-});
+  },
+);
 
 module.exports = router;

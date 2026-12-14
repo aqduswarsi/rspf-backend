@@ -206,7 +206,7 @@ router.get("/user/attendance", async (req, res) => {
 
 // 1. Trainee apne documents upload kare (max 5 files)
 router.post(
-  "/documents",
+  "/user/documents",
   uploadDocuments.array("documents", 5),
   async (req, res) => {
     try {
@@ -249,7 +249,7 @@ router.post(
 );
 
 // 2. Trainee apne documents ki list dekhe
-router.get("/documents", async (req, res) => {
+router.get("/user/documents", async (req, res) => {
   try {
     const traineeId = req.user?._id || req.user?.id || req.user?.userId;
     if (!traineeId) return res.status(401).json({ message: "Unauthorized" });
@@ -262,7 +262,7 @@ router.get("/documents", async (req, res) => {
 });
 
 // 3. Trainee apna document view kare (private, auth required)
-router.get("/documents/:docId/file", async (req, res) => {
+router.get("/user/documents/:docId/file", async (req, res) => {
   try {
     const traineeId = req.user?._id || req.user?.id || req.user?.userId;
     if (!traineeId) return res.status(401).json({ message: "Unauthorized" });
@@ -283,7 +283,7 @@ router.get("/documents/:docId/file", async (req, res) => {
 });
 
 // 4. Trainee apna document delete kare
-router.delete("/documents/:docId", async (req, res) => {
+router.delete("/user/documents/:docId", async (req, res) => {
   try {
     const traineeId = req.user?._id || req.user?.id || req.user?.userId;
     if (!traineeId) return res.status(401).json({ message: "Unauthorized" });

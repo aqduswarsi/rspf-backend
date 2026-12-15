@@ -992,4 +992,124 @@ router.put("/education/classes/:id", async (req, res) => {
   }
 });
 
+// ============ RESULT REPORTS ============
+
+// 1. Merit List & Overall Result Report
+router.get("/result-reports/merit", async (req, res) => {
+  try {
+    const { examId, classId, courseId } = req.query;
+
+    const filter = {};
+    if (examId) filter.examId = examId;
+    if (courseId) filter.courseId = courseId;
+
+    let results = await ExamResult.find(filter)
+      .populate(
+        "userId",
+        "nameEnglish traineeRollNumber rollNumber registrationNumber enrollmentNumber classId"
+      )
+      .populate("examId", "title passPercentage")
+      .populate("courseId", "name")
+      .populate("subjectId", "name")
+      .lean();
+
+    // Filter by class (trainee ke classId se)
+    if (classId) {
+      results = results.filter(
+        (r) => String(r.userId?.classId) === String(classId)
+      );
+    }
+
+    // Sort by totalScore descending (merit order)
+    results.sort((a, b) => (b.totalScore || 0) - (a.totalScore || 0));
+
+    const rows = results.map((r, idx) => ({
+      rank: idx + 1,
+      rollNo: r.userId?.traineeRollNumber || "—",
+      enrollmentNo: r.userId?.enrollmentNumber || "—",
+      registrationNo: r.userId?.registrationNumber || "—",
+      name: r.userId?.nameEnglish || "—",
+      exam: r.examId?.title || "—",
+      course: r.courseId?.name || "—",
+      subject: r.subjectId?.name || "—",
+      totalScore: r.totalScore || 0,
+      maxScore: r.maxScore || 0,
+      percentage: r.percentage || 0,
+      status: r.status || "Pending",
+    }));
+
+    res.json({ rows });
+  } catch (err) {
+    console.error("Merit report error:", err);
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
+// 2. Subject-wise Report
+router.get("/result-reports/subject-wise", async (req, res) => {
+  try {
+    const { examId } = req.query;
+    if (!examId) return res.status(400).json({ message: "examId is required" });
+
+    const exam = await Exam.findById(examId)
+      .populate("subjectId", "name")
+      .populate("questionIds");
+    if (!exam) return res.status(404).json({ message: "Exam not found" });
+
+    const attempts = await ExamResult.find({ examId }).lean();
+
+    // Build subject map from exam questions
+    const subjectMap = {};
+    (exam.questionIds || []).forEach((q) => {
+      const subj = q.subjectId ? String(q.subjectId) : "General";
+      const subjName = q.subjectId?.name || "General";
+      if (!subjectMap[subj]) {
+        subjectMap[subj] = {
+          subject: subjName,
+          totalQuestions: 0,
+          totalMarks: 0,
+          attempted: 0,
+          correct: 0,
+        };
+      }
+      subjectMap[subj].totalQuestions += 1;
+      subjectMap[subj].totalMarks += q.marks || 1;
+    });
+
+    // Aggregate from attempts (answers)
+    attempts.forEach((att) => {
+      (att.answers || []).forEach((ans) => {
+        const q = (exam.questionIds || []).find(
+          (qq) => String(qq._id) === String(ans.questionId)
+        );
+        if (!q) return;
+        const subj = q.subjectId ? String(q.subjectId) : "General";
+        if (!subjectMap[subj]) {
+          subjectMap[subj] = {
+            subject: q.subjectId?.name || "General",
+            totalQuestions: 0,
+            totalMarks: 0,
+            attempted: 0,
+            correct: 0,
+          };
+        }
+        subjectMap[subj].attempted += 1;
+        if (ans.isCorrect || (ans.marks && ans.marks > 0)) {
+          subjectMap[subj].correct += 1;
+        }
+      });
+    });
+
+    const rows = Object.values(subjectMap).map((s) => ({
+      ...s,
+      accuracy: s.attempted > 0 ? Number(((s.correct / s.attempted) * 100).toFixed(2)) : 0,
+    }));
+
+    res.json({ examTitle: exam.title, subject: exam.subjectId?.name || "", rows });
+  } catch (err) {
+    console.error("Subject-wise report error:", err);
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+});
+
 module.exports = router;

@@ -995,7 +995,7 @@ router.put("/education/classes/:id", async (req, res) => {
 // ============ RESULT REPORTS ============
 
 // 1. Merit List & Overall Result Report
-router.get("/result-reports/merit", async (req, res) => {
+router.get("/education/result-reports/merit", async (req, res) => {
   try {
     const { examId, classId, courseId } = req.query;
 
@@ -1006,7 +1006,7 @@ router.get("/result-reports/merit", async (req, res) => {
     let results = await ExamResult.find(filter)
       .populate(
         "userId",
-        "nameEnglish traineeRollNumber rollNumber registrationNumber enrollmentNumber classId"
+        "nameEnglish traineeRollNumber rollNumber registrationNumber enrollmentNumber classId",
       )
       .populate("examId", "title passPercentage")
       .populate("courseId", "name")
@@ -1016,7 +1016,7 @@ router.get("/result-reports/merit", async (req, res) => {
     // Filter by class (trainee ke classId se)
     if (classId) {
       results = results.filter(
-        (r) => String(r.userId?.classId) === String(classId)
+        (r) => String(r.userId?.classId) === String(classId),
       );
     }
 
@@ -1046,7 +1046,7 @@ router.get("/result-reports/merit", async (req, res) => {
 });
 
 // 2. Subject-wise Report
-router.get("/result-reports/subject-wise", async (req, res) => {
+router.get("/education/result-reports/subject-wise", async (req, res) => {
   try {
     const { examId } = req.query;
     if (!examId) return res.status(400).json({ message: "examId is required" });
@@ -1080,7 +1080,7 @@ router.get("/result-reports/subject-wise", async (req, res) => {
     attempts.forEach((att) => {
       (att.answers || []).forEach((ans) => {
         const q = (exam.questionIds || []).find(
-          (qq) => String(qq._id) === String(ans.questionId)
+          (qq) => String(qq._id) === String(ans.questionId),
         );
         if (!q) return;
         const subj = q.subjectId ? String(q.subjectId) : "General";
@@ -1102,10 +1102,17 @@ router.get("/result-reports/subject-wise", async (req, res) => {
 
     const rows = Object.values(subjectMap).map((s) => ({
       ...s,
-      accuracy: s.attempted > 0 ? Number(((s.correct / s.attempted) * 100).toFixed(2)) : 0,
+      accuracy:
+        s.attempted > 0
+          ? Number(((s.correct / s.attempted) * 100).toFixed(2))
+          : 0,
     }));
 
-    res.json({ examTitle: exam.title, subject: exam.subjectId?.name || "", rows });
+    res.json({
+      examTitle: exam.title,
+      subject: exam.subjectId?.name || "",
+      rows,
+    });
   } catch (err) {
     console.error("Subject-wise report error:", err);
     res.status(500).json({ message: "Server error", error: err.message });

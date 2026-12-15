@@ -1050,57 +1050,61 @@ router.get("/education/result-reports/subject-wise", async (req, res) => {
   try {
     const { examId } = req.query;
     if (!examId) return res.status(400).json({ message: "examId is required" });
+    if (!mongoose.Types.ObjectId.isValid(examId)) {
+      return res.status(400).json({ message: "Invalid examId" });
+    }
 
     const exam = await Exam.findById(examId)
       .populate("subjectId", "name")
-      .populate("questionIds");
+      .populate({
+        path: "questionIds",
+        populate: { path: "subjectId", select: "name" },
+      });
     if (!exam) return res.status(404).json({ message: "Exam not found" });
 
     const attempts = await ExamResult.find({ examId }).lean();
+    const questions = (exam.questionIds || []).filter(Boolean);
+    const questionById = new Map(
+      questions.map((question) => [String(question._id), question]),
+    );
 
     // Build subject map from exam questions
-    const subjectMap = {};
-    (exam.questionIds || []).forEach((q) => {
-      const subj = q.subjectId ? String(q.subjectId) : "General";
-      const subjName = q.subjectId?.name || "General";
-      if (!subjectMap[subj]) {
-        subjectMap[subj] = {
-          subject: subjName,
+    const subjectMap = new Map();
+    const getSubjectStats = (question) => {
+      const subjectId = question.subjectId?._id || question.subjectId;
+      const key = subjectId ? String(subjectId) : "General";
+      if (!subjectMap.has(key)) {
+        subjectMap.set(key, {
+          subject: question.subjectId?.name || "General",
           totalQuestions: 0,
           totalMarks: 0,
           attempted: 0,
           correct: 0,
-        };
+        });
       }
-      subjectMap[subj].totalQuestions += 1;
-      subjectMap[subj].totalMarks += q.marks || 1;
+      return subjectMap.get(key);
+    };
+
+    questions.forEach((q) => {
+      const stats = getSubjectStats(q);
+      stats.totalQuestions += 1;
+      stats.totalMarks += q.marks || 1;
     });
 
     // Aggregate from attempts (answers)
     attempts.forEach((att) => {
       (att.answers || []).forEach((ans) => {
-        const q = (exam.questionIds || []).find(
-          (qq) => String(qq._id) === String(ans.questionId),
-        );
+        const q = questionById.get(String(ans.questionId));
         if (!q) return;
-        const subj = q.subjectId ? String(q.subjectId) : "General";
-        if (!subjectMap[subj]) {
-          subjectMap[subj] = {
-            subject: q.subjectId?.name || "General",
-            totalQuestions: 0,
-            totalMarks: 0,
-            attempted: 0,
-            correct: 0,
-          };
-        }
-        subjectMap[subj].attempted += 1;
+        const stats = getSubjectStats(q);
+        stats.attempted += 1;
         if (ans.isCorrect || (ans.marks && ans.marks > 0)) {
-          subjectMap[subj].correct += 1;
+          stats.correct += 1;
         }
       });
     });
 
-    const rows = Object.values(subjectMap).map((s) => ({
+    const rows = [...subjectMap.values()].map((s) => ({
       ...s,
       accuracy:
         s.attempted > 0

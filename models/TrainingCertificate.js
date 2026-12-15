@@ -1,8 +1,8 @@
 const mongoose = require("mongoose");
+const { certificateNumbering } = require("../utils/certificateNumbers");
 
 const trainingCertificateSchema = new mongoose.Schema(
   {
-    certificateId: { type: String, default: "", trim: true },
     traineeName: { type: String, required: true, trim: true },
     unit: { type: String, default: "" },
     mode: { type: String, default: "" }, // ← YE NAYI LINE
@@ -30,6 +30,8 @@ const trainingCertificateSchema = new mongoose.Schema(
   },
   { timestamps: true },
 );
+
+trainingCertificateSchema.plugin(certificateNumbering);
 
 module.exports = mongoose.model(
   "TrainingCertificate",

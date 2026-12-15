@@ -1,9 +1,9 @@
 const mongoose = require("mongoose");
+const { certificateNumbering } = require("../utils/certificateNumbers");
 
 const certificateSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true },
-    certificateId: { type: String, required: true, trim: true },
     quizName: { type: String, trim: true },
     courseName: { type: String, required: true, trim: true },
     score: { type: Number },
@@ -26,5 +26,7 @@ const certificateSchema = new mongoose.Schema(
   },
   { timestamps: true },
 );
+
+certificateSchema.plugin(certificateNumbering);
 
 module.exports = mongoose.model("Certificate", certificateSchema);

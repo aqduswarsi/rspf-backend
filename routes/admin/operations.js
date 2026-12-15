@@ -12,6 +12,7 @@ const SupportTicket = require("../../models/SupportTicket");
 const CourseProforma = require("../../models/CourseProforma");
 const Certificate = require("../../models/Certificate");
 const TrainingCertificate = require("../../models/TrainingCertificate");
+const { numberMissing } = require("../../utils/certificateNumbers");
 const Feedback = require("../../models/Feedback");
 const { computeAverage, getAdminFeedbackPayload } = require("../shared/feedback");
 const { validateClassId } = require("../../utils/trainingClassValidation");
@@ -517,6 +518,19 @@ router.delete("/course-proforma/:id", async (req, res) => {
   }
 });
 
+for (const [path, Model] of [
+  ["/certificates", Certificate],
+  ["/training-certificates", TrainingCertificate],
+]) {
+  router.post(path + "/number-missing", async (req, res) => {
+    try {
+      res.json({ numbered: await numberMissing(Model) });
+    } catch {
+      res.status(500).json({ message: "Numbering interrupted. Refresh and retry remaining certificates." });
+    }
+  });
+}
+
 router.post("/certificates", async (req, res) => {
   try {
     const cert = await Certificate.create({
@@ -525,6 +539,9 @@ router.post("/certificates", async (req, res) => {
     });
     res.status(201).json({ message: "Certificate created successfully", data: cert });
   } catch (err) {
+    if (err.status === 409 || err.name === "ValidationError") {
+      return res.status(err.status || 400).json({ message: err.message });
+    }
     res.status(500).json({ message: "Server error", error: err.message });
   }
 });
@@ -569,6 +586,9 @@ router.post("/training-certificates", async (req, res) => {
       data: cert,
     });
   } catch (err) {
+    if (err.status === 409 || err.name === "ValidationError") {
+      return res.status(err.status || 400).json({ message: err.message });
+    }
     res.status(500).json({ message: "Server error", error: err.message });
   }
 });
@@ -726,12 +746,6 @@ router.post("/certificates/bulk", async (req, res) => {
     for (let i = 0; i < certificates.length; i++) {
       const cert = certificates[i];
       try {
-        // Only name and certificateId are required
-        if (!cert.name || !cert.certificateId) {
-          failed.push({ row: i + 1, error: "Missing name or certificate ID" });
-          continue;
-        }
-
         const doc = await Certificate.create({
           ...cert,
           score: Number(cert.score) || 0, // 👈 Default to 0 when empty

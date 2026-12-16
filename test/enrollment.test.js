@@ -54,6 +54,7 @@ test("verification assigns enrollment number without replacing existing profile 
     enrollmentSequence: EnrollmentSequence.findOneAndUpdate,
   };
   const pending = {
+    panNumber: "ABCDE1234F",
     _id: "trainee-id",
     status: "unverified",
     registrationNumber: "RPSF-2024-0012",
@@ -117,6 +118,7 @@ test("AddUser creation issues an enrollment number and a joining date", async (t
 
   await createVerifiedTrainee({
     nameEnglish: "New Trainee",
+    panNumber: "ABCDE1234F",
     status: "verified",
   });
 

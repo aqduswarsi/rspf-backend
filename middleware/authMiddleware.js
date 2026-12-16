@@ -76,7 +76,7 @@ authMiddleware.userOnly = async (req, res, next) => {
 
   try {
     const user = await BioData.findById(req.user.userId).select(
-      "status mobileNumber email nameEnglish classId mustChangePassword",
+      "status mobileNumber email nameEnglish classId",
     );
     if (!user) {
       return res.status(401).json({ message: "User account no longer exists" });
@@ -89,25 +89,6 @@ authMiddleware.userOnly = async (req, res, next) => {
     req.user.email = user.email;
     req.user.name = user.nameEnglish;
     req.user.classId = user.classId?.toString() || null;
-    req.user.mustChangePassword = user.mustChangePassword === true;
-
-    const requestPath = req.originalUrl.split("?")[0];
-    const isProfileRead =
-      req.method === "GET" && requestPath.endsWith("/api/user/profile");
-    const isPasswordChange =
-      req.method === "PUT" &&
-      requestPath.endsWith("/api/user/change-password");
-    if (
-      req.user.mustChangePassword &&
-      !isProfileRead &&
-      !isPasswordChange
-    ) {
-      return res.status(403).json({
-        message: "Change your temporary password before continuing.",
-        mustChangePassword: true,
-      });
-    }
-
     return next();
   } catch (err) {
     return next(err);

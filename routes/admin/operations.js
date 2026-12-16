@@ -18,6 +18,7 @@ const { computeAverage, getAdminFeedbackPayload } = require("../shared/feedback"
 const { validateClassId } = require("../../utils/trainingClassValidation");
 const { issueCredentialsForUser } = require("../../utils/traineeCredentials");
 
+const { normalizePan, panError } = require("../../utils/traineePassword");
 const router = express.Router();
 
 router.get("/users/unverified", async (req, res) => {
@@ -67,11 +68,19 @@ router.put("/users/:id", async (req, res) => {
       Object.prototype.hasOwnProperty.call(req.body, "mustChangePassword")
     ) {
       return res.status(400).json({
-        message: "Use the credential issuance action to update login credentials",
+        message: "Login credentials and assigned IDs cannot be edited",
       });
     }
 
     const updates = { ...req.body };
+    if (Object.keys(updates).some(key => key.startsWith("$") || key.includes(".") ||
+        ["status", "panLogin", "verifiedBy", "verifiedAt"].includes(key))) {
+      return res.status(400).json({ message: "Use the dedicated trainee status action" });
+    }
+    if (updates.panNumber !== undefined) {
+      updates.panNumber = normalizePan(updates.panNumber);
+      if (!updates.panNumber) return res.status(400).json({ message: panError });
+    }
     if (updates.classId !== undefined) {
       const classResult = await validateClassId(updates.classId, true);
       if (classResult.error) {
@@ -205,6 +214,7 @@ router.patch("/users/:id/accept", async (req, res) => {
       updates,
       expectedStatus: "unverified",
     });
+    if (result?.error) return res.status(400).json({ message: result.error });
     if (!result) {
       const user = await BioData.findById(req.params.id).select("status");
       if (!user) return res.status(404).json({ message: "Not found" });
@@ -216,9 +226,8 @@ router.patch("/users/:id/accept", async (req, res) => {
     const data = result.user.toObject();
     delete data.password;
     res.json({
-      message: "User accepted. Temporary credentials are shown only once.",
+      message: "Trainee verified.",
       data,
-      credentials: result.credentials,
     });
   } catch (err) {
     res.status(500).json({ message: "Server error", error: err.message });

@@ -391,7 +391,7 @@ test("accounts without a custom password can log in with date of birth (DDMMYYYY
   let selectedPassword = false;
   BioData.findOne = () => ({
     select: async (selection) => {
-      selectedPassword = selection === "+password";
+      selectedPassword = selection.includes("+password");
       return {
         _id: "user-id",
         mobileNumber: "9999999991",
@@ -423,7 +423,7 @@ test("accounts without a custom password can log in with date of birth (DDMMYYYY
   assert.equal(selectedPassword, true);
 });
 
-test("trainees can log in with a registration number and receive the forced-change flag", async (t) => {
+test("trainees can log in with a registration number without a forced change", async (t) => {
   const originalFindOne = BioData.findOne;
   const passwordHash = await bcrypt.hash("temporary-password-123", 4);
   let lookup;
@@ -462,7 +462,7 @@ test("trainees can log in with a registration number and receive the forced-chan
   assert.equal(response.status, 200);
   assert.deepEqual(lookup, { registrationNumber: "RPSF-2026-0001" });
   assert.equal(body.user.registrationNumber, "RPSF-2026-0001");
-  assert.equal(body.user.mustChangePassword, true);
+  assert.equal(body.user.mustChangePassword, false);
 });
 
 test("a wrong date of birth is rejected with the generic error", async (t) => {
@@ -532,7 +532,7 @@ test("user login returns the same generic error for an unknown phone and wrong p
   let selectedPassword = false;
   BioData.findOne = ({ mobileNumber }) => ({
     select: async (selection) => {
-      selectedPassword = selectedPassword || selection === "+password";
+      selectedPassword = selectedPassword || selection.includes("+password");
       return mobileNumber === "1234567890"
         ? {
             _id: "user-id",
@@ -701,13 +701,13 @@ test("temporary-password accounts can change passwords only with the current pas
     headers,
     body: JSON.stringify({
       currentPassword: "01011990",
-      newPassword: "a-very-long-password",
-      confirmPassword: "a-very-long-password",
+      newPassword: "123456",
+      confirmPassword: "123456",
     }),
   });
 
   assert.equal(changed.status, 200);
-  assert.equal(await bcrypt.compare("a-very-long-password", user.password), true);
+  assert.equal(await bcrypt.compare("123456", user.password), true);
   assert.equal(user.mustChangePassword, false);
 
   const rejected = await fetch(`${baseUrl}/api/user/change-password`, {
@@ -722,7 +722,7 @@ test("temporary-password accounts can change passwords only with the current pas
   assert.equal(rejected.status, 400);
 });
 
-test("forced password change blocks profile edits but permits reading the profile", async (t) => {
+test("legacy temporary passwords allow profile edits and reads", async (t) => {
   const originalFindById = BioData.findById;
   const user = {
     _id: "user-id",
@@ -751,6 +751,7 @@ test("forced password change blocks profile edits but permits reading the profil
     authorization: `Bearer ${tokenFor("user-id", "user")}`,
   };
   const profile = await fetch(`${baseUrl}/api/user/profile`, { headers });
+  t.mock.method(BioData, "findByIdAndUpdate", async () => user);
   const profileEdit = await fetch(`${baseUrl}/api/user/profile`, {
     method: "PUT",
     headers: { ...headers, "content-type": "application/json" },
@@ -758,8 +759,7 @@ test("forced password change blocks profile edits but permits reading the profil
   });
 
   assert.equal(profile.status, 200);
-  assert.equal(profileEdit.status, 403);
-  assert.equal((await profileEdit.json()).mustChangePassword, true);
+  assert.equal(profileEdit.status, 200);
 });
 
 test("legacy exam submission binds result ownership to the authenticated user", async (t) => {

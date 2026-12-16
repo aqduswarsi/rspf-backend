@@ -1,19 +1,12 @@
 const bcrypt = require("bcryptjs");
-const { randomInt } = require("node:crypto");
+const { normalizePan, panError } = require("./traineePassword");
 const BioData = require("../models/BioData");
 const RegistrationSequence = require("../models/RegistrationSequence");
 const TraineeRollSequence = require("../models/TraineeRollSequence");
 const { generateEnrollmentNumber } = require("./traineeEnrollment");
 
-const TEMP_PASSWORD_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
 const TRAINEE_ROLL_SEQUENCE_ID = "trainee-roll-number";
 const MAX_TRAINEE_ROLL_NUMBER = 999999;
-
-const generateTemporaryPassword = () => {
-  return Array.from({ length: 12 }, () =>
-    TEMP_PASSWORD_ALPHABET[randomInt(TEMP_PASSWORD_ALPHABET.length)],
-  ).join("");
-};
 
 const generateRegistrationNumber = async (date = new Date()) => {
   const year = date.getUTCFullYear();
@@ -90,137 +83,73 @@ const assignTraineeRollNumberIfMissing = async (
   throw new Error("Could not assign trainee roll number");
 };
 
-const assignRegistrationNumberIfMissing = async (userId) => {
-  let user = await BioData.findById(userId).select("registrationNumber");
-  if (!user) return null;
-  if (user.registrationNumber) return user.registrationNumber;
+const issueCredentialsForUser = async (userId, { updates, expectedStatus }) => {
+  const verifying = expectedStatus === "unverified";
+  if (!verifying && expectedStatus !== "verified") return null;
+  const current = await BioData.findById(userId).select("-password");
+  if (!current || current.status !== expectedStatus) return null;
 
-  const candidate = await generateRegistrationNumber();
-  const assigned = await BioData.findOneAndUpdate(
-    {
-      _id: userId,
-      $or: [
-        { registrationNumber: { $exists: false } },
-        { registrationNumber: null },
-        { registrationNumber: "" },
-      ],
-    },
-    { $set: { registrationNumber: candidate } },
-    { new: true, runValidators: true },
-  );
-  if (assigned?.registrationNumber) return assigned.registrationNumber;
-
-  user = await BioData.findById(userId).select("registrationNumber");
-  if (!user?.registrationNumber) {
-    throw new Error("Could not assign registration number");
-  }
-  return user.registrationNumber;
-};
-
-const issueCredentialsForUser = async (
-  userId,
-  { updates = {}, expectedStatus } = {},
-) => {
-  const currentUser = await BioData.findById(userId).select(
-    "registrationNumber traineeRollNumber enrollmentNumber joiningDate status +password",
-  );
-  if (!currentUser) return null;
-  if (expectedStatus && currentUser.status !== expectedStatus) return null;
-
-  const registrationNumber = await assignRegistrationNumberIfMissing(userId);
-  if (!registrationNumber) return null;
-
-  const generatedTraineeRollNumber =
-    expectedStatus === "unverified" && !currentUser.traineeRollNumber
-      ? await generateTraineeRollNumber()
-      : "";
-  const generatedEnrollmentNumber =
-    expectedStatus === "unverified" && !currentUser.enrollmentNumber
-      ? await generateEnrollmentNumber()
-      : "";
-  const temporaryPassword = generateTemporaryPassword();
-  const password = await bcrypt.hash(temporaryPassword, 12);
-  const filter = { _id: userId };
-  if (expectedStatus) filter.status = expectedStatus;
-  filter.$or = currentUser.password
-    ? [{ password: currentUser.password }]
-    : [{ password: "" }, { password: { $exists: false } }];
-  if (generatedTraineeRollNumber) {
-    filter.traineeRollNumber = { $in: [null, ""] };
-  }
-  if (generatedEnrollmentNumber) {
-    filter.enrollmentNumber = { $in: [null, ""] };
+  const filter = { _id: userId, status: expectedStatus };
+  const changes = {};
+  if (verifying) {
+    const panNumber = normalizePan(current.panNumber);
+    if (!panNumber) return { error: panError };
+    filter.panNumber = current.panNumber;
+    Object.assign(changes, updates, {
+      panNumber,
+      password: await bcrypt.hash(panNumber, 12),
+      panLogin: true,
+      mustChangePassword: false,
+    });
   }
 
+  // Commit all missing numbers together, only if they are still missing.
+  for (const [field, generate] of [
+    ["registrationNumber", generateRegistrationNumber],
+    ["traineeRollNumber", generateTraineeRollNumber],
+    ["enrollmentNumber", generateEnrollmentNumber],
+  ]) {
+    if (current[field]) continue;
+    filter[field] = { $in: [null, ""] };
+    changes[field] = await generate();
+  }
+  if (verifying && changes.enrollmentNumber && !current.joiningDate)
+    changes.joiningDate = new Date();
+  if (!Object.keys(changes).length) return { user: current };
   const user = await BioData.findOneAndUpdate(
-    filter,
-    {
-      $set: {
-        ...updates,
-        registrationNumber,
-        password,
-        mustChangePassword: true,
-        ...(generatedTraineeRollNumber
-          ? { traineeRollNumber: generatedTraineeRollNumber }
-          : {}),
-        ...(generatedEnrollmentNumber
-          ? {
-              enrollmentNumber: generatedEnrollmentNumber,
-              joiningDate:
-                updates.joiningDate || currentUser.joiningDate || new Date(),
-            }
-          : {}),
-      },
-    },
-    { new: true, runValidators: true },
+    filter, { $set: changes }, { new: true, runValidators: true },
   );
-  if (!user) return null;
-
-  return {
-    user,
-    credentials: {
-      registrationNumber,
-      temporaryPassword,
-      nameEnglish: user.nameEnglish || "",
-    },
-  };
+  return user ? { user } : null;
 };
 
 const createVerifiedTrainee = async (userData) => {
-  const [registrationNumber, traineeRollNumber, enrollmentNumber] =
+  const panNumber = normalizePan(userData.panNumber);
+  if (!panNumber) throw new Error(panError);
+  const [registrationNumber, traineeRollNumber, enrollmentNumber, password] =
     await Promise.all([
       generateRegistrationNumber(),
       generateTraineeRollNumber(),
       generateEnrollmentNumber(),
+      bcrypt.hash(panNumber, 12),
     ]);
-  const temporaryPassword = generateTemporaryPassword();
-  const password = await bcrypt.hash(temporaryPassword, 12);
   const user = await BioData.create({
     ...userData,
+    panNumber,
     registrationNumber,
     traineeRollNumber,
     enrollmentNumber,
     joiningDate: userData.joiningDate || new Date(),
     password,
-    mustChangePassword: true,
+    panLogin: true,
+    mustChangePassword: false,
   });
-
-  return {
-    user,
-    credentials: {
-      registrationNumber,
-      temporaryPassword,
-      nameEnglish: user.nameEnglish || "",
-    },
-  };
+  return { user };
 };
 
 module.exports = {
-  assignRegistrationNumberIfMissing,
   assignTraineeRollNumberIfMissing,
   createVerifiedTrainee,
   generateRegistrationNumber,
   generateTraineeRollNumber,
-  generateTemporaryPassword,
   issueCredentialsForUser,
 };

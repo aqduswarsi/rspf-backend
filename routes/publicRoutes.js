@@ -12,7 +12,7 @@ const Lesson = require("../models/Lesson");
 const Question = require("../models/Question");
 const ContactDetails = require("../models/ContactDetails");
 const authMiddleware = require("../middleware/authMiddleware");
-const { isValidPassword } = require("../utils/passwordPolicy");
+const { validateRegistration, matchesTraineePassword } = require("../utils/traineePassword");
 const getJwtSecret = require("../utils/jwtSecret");
 
 const router = express.Router();
@@ -141,33 +141,16 @@ router.post(
       ) {
         return res.status(400).json({ message: "Login ID and password required" });
       }
-      if (Buffer.byteLength(password, "utf8") > 72) {
-        return res.status(400).json({ message: "Invalid credentials" });
-      }
-
       const registrationNumberPattern = /^RPSF-\d{4}-\d{4,}$/i;
       const userFilter = registrationNumberPattern.test(identifier)
         ? { registrationNumber: identifier.toUpperCase() }
         : { mobileNumber: identifier };
-      const user = await BioData.findOne(userFilter).select("+password");
+      const user = await BioData.findOne(userFilter).select("+password +panLogin");
       if (!user) {
         return res.status(400).json({ message: "Invalid credentials" });
       }
 
-      // Password check: custom password, or DOB (ddmmyyyy) fallback
-      let passwordOk = false;
-
-      if (user.password && user.password.length > 0) {
-        passwordOk = await bcrypt.compare(password, user.password);
-      } else {
-        // DOB is stored as YYYY-MM-DD, password is DDMMYYYY
-        const parts = String(user.dateOfBirth || "").split("-");
-        const expected =
-          parts.length === 3 ? `${parts[2]}${parts[1]}${parts[0]}` : "";
-        passwordOk = expected !== "" && password === expected;
-      }
-
-      if (!passwordOk) {
+      if (!(await matchesTraineePassword(user, password))) {
         return res.status(400).json({ message: "Invalid credentials" });
       }
 
@@ -187,7 +170,7 @@ router.post(
           userId: user._id,
           phone: user.mobileNumber,
           registrationNumber: user.registrationNumber || "",
-          mustChangePassword: user.mustChangePassword === true,
+          mustChangePassword: false,
           name: user.nameEnglish,
           role: "user",
         },
@@ -208,7 +191,7 @@ router.post(
           status: user.status,
           photo: user.photo,
           registrationNumber: user.registrationNumber || "",
-          mustChangePassword: user.mustChangePassword === true,
+          mustChangePassword: false,
         },
       });
     } catch (err) {
@@ -255,38 +238,17 @@ router.post("/public/register", async (req, res) => {
       });
     }
 
-    const { nameEnglish, mobileNumber, declarationAccepted, password } =
-      req.body;
-
-    // Basic validation
-    if (
-      typeof nameEnglish !== "string" ||
-      !nameEnglish.trim() ||
-      typeof mobileNumber !== "string" ||
-      !mobileNumber.trim()
-    ) {
-      return res.status(400).json({
-        message: "Name and Mobile Number are required",
-      });
+    const data = { ...req.body };
+    const protectedFields = ["_id", "password", "panLogin", "status", "verifiedAt",
+      "verifiedBy", "documents", "createdAt", "updatedAt", "__v"];
+    if (Object.keys(data).some(key => protectedFields.includes(key) ||
+        key.startsWith("$") || key.includes("."))) {
+      return res.status(400).json({ message: "Only trainee form fields are allowed" });
     }
-
-    if (!declarationAccepted) {
-      return res.status(400).json({
-        message: "Please accept the Declaration",
-      });
-    }
-
-    if (password !== undefined && !isValidPassword(password)) {
-      return res.status(400).json({
-        message:
-          "Password must be at least 12 characters and no more than 72 UTF-8 bytes",
-      });
-    }
-
-    // Check duplicate mobile
-    const normalizedMobileNumber = mobileNumber.trim();
+    const error = validateRegistration(data);
+    if (error) return res.status(400).json({ message: error });
     const existing = await BioData.findOne({
-      mobileNumber: normalizedMobileNumber,
+      mobileNumber: data.mobileNumber,
     });
     if (existing) {
       return res.status(400).json({
@@ -296,9 +258,7 @@ router.post("/public/register", async (req, res) => {
 
     // Create with status unverified
     const bioData = await BioData.create({
-      ...req.body,
-      mobileNumber: normalizedMobileNumber,
-      password: password ? await bcrypt.hash(password, 12) : "",
+      ...data,
       status: "unverified",
     });
 

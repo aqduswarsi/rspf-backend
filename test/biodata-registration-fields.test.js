@@ -14,11 +14,9 @@ const RegistrationSequence = require("../models/RegistrationSequence");
 const TraineeRollSequence = require("../models/TraineeRollSequence");
 const apiRoutes = require("../routes/api");
 const {
-  assignRegistrationNumberIfMissing,
   assignTraineeRollNumberIfMissing,
   generateRegistrationNumber,
   generateTraineeRollNumber,
-  generateTemporaryPassword,
   issueCredentialsForUser,
 } = require("../utils/traineeCredentials");
 
@@ -37,7 +35,7 @@ test("new trainee fields remain optional for existing records", () => {
   assert.equal(BioData.schema.path("mustChangePassword").defaultValue, false);
 });
 
-test("registration numbers use the year sequence and temporary passwords avoid look-alikes", async (t) => {
+test("registration numbers use the year sequence", async (t) => {
   const originalFindOneAndUpdate = RegistrationSequence.findOneAndUpdate;
   let sequence = 0;
   RegistrationSequence.findOneAndUpdate = async () => ({ sequence: ++sequence });
@@ -53,10 +51,6 @@ test("registration numbers use the year sequence and temporary passwords avoid l
     await generateRegistrationNumber(new Date("2026-03-01T00:00:00Z")),
     "RPSF-2026-0002",
   );
-
-  const temporaryPassword = generateTemporaryPassword();
-  assert.equal(temporaryPassword.length, 12);
-  assert.equal(/[0O1lI]/.test(temporaryPassword), false);
 });
 
 test("trainee roll numbers use an atomic six-digit counter", async (t) => {
@@ -106,78 +100,42 @@ test("an existing trainee roll number is returned without allocating another", a
   assert.equal(sequenceCalls, 0);
 });
 
-test("an existing registration number is never regenerated", async (t) => {
-  const originalFindById = BioData.findById;
-  const originalFindOneAndUpdate = RegistrationSequence.findOneAndUpdate;
-  let sequenceCalls = 0;
-  BioData.findById = () => ({
-    select: async () => ({ registrationNumber: "RPSF-2025-0001" }),
+test("Issue ID fills only missing numbers once and leaves passwords untouched", async (t) => {
+  const current = { status: "verified", registrationNumber: "RPSF-2025-0001",
+    password: "previous-hash", mustChangePassword: true };
+  t.mock.method(BioData, "findById", () => ({ select: async () => ({ ...current }) }));
+  t.mock.method(TraineeRollSequence, "findOneAndUpdate", async () => ({ sequence: 1 }));
+  t.mock.method(EnrollmentSequence, "findOneAndUpdate", async () => ({ sequence: 2 }));
+  const write = t.mock.method(BioData, "findOneAndUpdate", async (filter, update) => {
+    assert.equal(filter.status, "verified");
+    assert.deepEqual(Object.keys(update.$set).sort(), ["enrollmentNumber", "traineeRollNumber"]);
+    if (current.traineeRollNumber) return null;
+    return Object.assign(current, update.$set);
   });
-  RegistrationSequence.findOneAndUpdate = async () => {
-    sequenceCalls += 1;
-    return { sequence: sequenceCalls };
-  };
-  t.after(() => {
-    BioData.findById = originalFindById;
-    RegistrationSequence.findOneAndUpdate = originalFindOneAndUpdate;
-  });
-
-  assert.equal(
-    await assignRegistrationNumberIfMissing("trainee-id"),
-    "RPSF-2025-0001",
-  );
-  assert.equal(sequenceCalls, 0);
+  const issue = () => issueCredentialsForUser("id", { expectedStatus: "verified" });
+  const results = await Promise.all([issue(), issue()]);
+  assert.equal(results.filter(Boolean).length, 1);
+  assert.equal(current.password, "previous-hash");
+  assert.equal(current.mustChangePassword, true);
+  assert.equal(current.registrationNumber, "RPSF-2025-0001");
+  assert.equal(current.traineeRollNumber, "000001");
+  assert.match(current.enrollmentNumber, /-0002$/);
+  const calls = write.mock.callCount();
+  assert.equal((await issue()).credentials, undefined);
+  current.status = "unverified";
+  assert.equal(await issue(), null);
+  assert.match((await issueCredentialsForUser("id", { expectedStatus: "unverified" })).error, /PAN/);
+  assert.equal(write.mock.callCount(), calls);
 });
 
-test("concurrent credential issuance returns only the winning temporary password", async (t) => {
-  const originals = {
-    bioFindById: BioData.findById,
-    bioFindOneAndUpdate: BioData.findOneAndUpdate,
-  };
-  const currentUser = {
-    _id: "trainee-id",
-    status: "verified",
-    registrationNumber: "RPSF-2025-0001",
-    password: "previous-hash",
-    nameEnglish: "Verified Trainee",
-  };
-  let currentHash = currentUser.password;
-  BioData.findById = () => ({
-    select: async () => currentUser,
+async function login(baseUrl, loginId, password) {
+  return fetch(baseUrl + "/api/user/login", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ loginId, password }),
   });
-  BioData.findOneAndUpdate = async (filter, update) => {
-    if (filter.$or[0].password !== currentHash) return null;
-    currentHash = update.$set.password;
-    return {
-      ...currentUser,
-      ...update.$set,
-      toObject() {
-        return { ...currentUser, ...update.$set };
-      },
-    };
-  };
-  t.after(() => {
-    BioData.findById = originals.bioFindById;
-    BioData.findOneAndUpdate = originals.bioFindOneAndUpdate;
-  });
+}
 
-  const results = await Promise.all([
-    issueCredentialsForUser("trainee-id", { expectedStatus: "verified" }),
-    issueCredentialsForUser("trainee-id", { expectedStatus: "verified" }),
-  ]);
-  const successfulResults = results.filter(Boolean);
-
-  assert.equal(successfulResults.length, 1);
-  assert.equal(
-    await bcrypt.compare(
-      successfulResults[0].credentials.temporaryPassword,
-      currentHash,
-    ),
-    true,
-  );
-});
-
-test("admin verification assigns a one-time credential pair and forces password change", async (t) => {
+test("admin verification generates IDs and a PAN hash for immediate login", async (t) => {
   const originals = {
     adminFindById: Admin.findById,
     bioFindById: BioData.findById,
@@ -190,6 +148,8 @@ test("admin verification assigns a one-time credential pair and forces password 
     _id: "trainee-id",
     status: "unverified",
     nameEnglish: "Pending Trainee",
+    mobileNumber: "5551234568",
+    panNumber: " abcde1234f ",
   };
   let savedCredentials;
   let sequence = 0;
@@ -254,14 +214,15 @@ test("admin verification assigns a one-time credential pair and forces password 
   const body = await response.json();
 
   assert.equal(response.status, 200);
-  assert.match(body.credentials.registrationNumber, /^RPSF-\d{4}-0001$/);
-  assert.equal(body.credentials.nameEnglish, "Pending Trainee");
-  assert.equal(body.credentials.temporaryPassword.length, 12);
-  assert.equal(
-    await bcrypt.compare(body.credentials.temporaryPassword, savedCredentials.password),
-    true,
-  );
-  assert.equal(savedCredentials.mustChangePassword, true);
+  assert.match(body.data.registrationNumber, /^RPSF-\d{4}-0001$/);
+  assert.equal(body.credentials, undefined);
+  assert.ok(await bcrypt.compare("ABCDE1234F", savedCredentials.password));
+  assert.equal(savedCredentials.mustChangePassword, false);
+  assert.equal(savedCredentials.status, "verified");
+  t.mock.method(BioData, "findOne", () => ({
+    select: async () => ({ ...pendingUser, ...savedCredentials }),
+  }));
+  assert.equal((await login(baseUrl, pendingUser.mobileNumber, "abcde1234f")).status, 200);
   assert.equal(savedCredentials.traineeRollNumber, "000001");
   assert.match(savedCredentials.enrollmentNumber, /^RPSF-ENR-\d{4}-0001$/);
   assert.ok(savedCredentials.joiningDate instanceof Date);
@@ -298,6 +259,16 @@ test("public registration saves and returns battalion and employee number", asyn
   });
 
   const baseUrl = await startServer(t);
+  for (const invalid of [{ panNumber: "" }, { panNumber: "bad" }, { status: "verified" },
+    { password: "password" }, { enrollmentNumber: "123" }, { registrationNumber: "456" }]) {
+    const rejected = await fetch(baseUrl + "/api/public/register", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ nameEnglish: "Test", mobileNumber: "5551234567",
+        declarationAccepted: true, panNumber: "ABCDE1234F", ...invalid }),
+    });
+    assert.equal(rejected.status, 400);
+    assert.equal(savedData, undefined);
+  }
   const forgedRollResponse = await fetch(`${baseUrl}/api/public/register`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -305,6 +276,7 @@ test("public registration saves and returns battalion and employee number", asyn
       nameEnglish: "Trainee",
       mobileNumber: "5551234567",
       declarationAccepted: true,
+      panNumber: " abcde1234f ",
       traineeRollNumber: "999999",
     }),
   });
@@ -317,6 +289,7 @@ test("public registration saves and returns battalion and employee number", asyn
       nameEnglish: "Trainee",
       mobileNumber: "5551234567",
       declarationAccepted: true,
+      panNumber: " abcde1234f ",
       battalion: "2BN/RPSF",
       employeeNumber: "EMP-123",
     }),
@@ -327,6 +300,11 @@ test("public registration saves and returns battalion and employee number", asyn
   assert.equal(savedData.battalion, "2BN/RPSF");
   assert.equal(savedData.employeeNumber, "EMP-123");
   assert.equal(savedData.traineeRollNumber, undefined);
+  assert.equal(savedData.status, "unverified");
+  assert.equal(savedData.password, undefined);
+  assert.equal(savedData.panNumber, "ABCDE1234F");
+  BioData.findOne = () => ({ select: async () => savedData });
+  assert.equal((await login(baseUrl, savedData.mobileNumber, "ABCDE1234F")).status, 400);
   assert.equal(body.data.battalion, "2BN/RPSF");
   assert.equal(body.data.employeeNumber, "EMP-123");
 });
@@ -451,6 +429,9 @@ test("admin-created trainee response includes battalion and employee number", as
     },
     body: JSON.stringify({
       nameEnglish: "Admin Added",
+      mobileNumber: "5551234569",
+      declarationAccepted: true,
+      panNumber: " abcde1234f ",
       battalion: "9BN/RPSF",
       employeeNumber: "EMP-789",
     }),
@@ -464,12 +445,21 @@ test("admin-created trainee response includes battalion and employee number", as
   assert.equal(savedData.traineeRollNumber, "000001");
   assert.match(savedData.enrollmentNumber, /^RPSF-ENR-\d{4}-0001$/);
   assert.ok(savedData.joiningDate instanceof Date);
-  assert.equal(savedData.mustChangePassword, true);
-  assert.equal(
-    body.credentials.registrationNumber,
-    savedData.registrationNumber,
-  );
-  assert.equal(body.credentials.temporaryPassword.length, 12);
+  assert.equal(savedData.mustChangePassword, false);
+  assert.equal(savedData.status, "verified");
+  assert.equal(body.credentials, undefined);
+  assert.ok(await bcrypt.compare("ABCDE1234F", savedData.password));
+  t.mock.method(BioData, "findOne", filter => ({
+    select: async () => Object.entries(filter).every(([key, value]) => savedData[key] === value)
+      ? { _id: "trainee-id", ...savedData } : null,
+  }));
+  for (const id of [savedData.mobileNumber, savedData.registrationNumber]) {
+    for (const password of ["ABCDE1234F", "abcde1234f"]) {
+      const result = await login(baseUrl, id, password);
+      assert.equal(result.status, 200);
+      assert.equal((await result.json()).user.mustChangePassword, false);
+    }
+  }
   assert.equal(body.data.password, undefined);
   assert.equal(body.data.battalion, "9BN/RPSF");
   assert.equal(body.data.employeeNumber, "EMP-789");
@@ -654,4 +644,81 @@ test("trainees cannot change their generated roll number through profile updates
   assert.equal(response.status, 200);
   assert.deepEqual(updatesReceived, {});
   assert.equal(body.user.traineeRollNumber, "000123");
+});
+
+test("public registration through verification and optional password change", async (t) => {
+  const baseUrl = await startServer(t);
+  const admin = jwt.sign({ userId: "admin", role: "admin" }, process.env.JWT_SECRET);
+  const mobile = "5551234570";
+  let trainee;
+  t.mock.method(Admin, "findById", () => ({
+    select: async () => ({ role: "admin", isActive: true, email: "admin@example.test" }),
+  }));
+  t.mock.method(BioData, "create", async data => {
+    trainee = new BioData(data);
+    await trainee.validate();
+    t.mock.method(trainee, "save", async () => trainee);
+    return trainee;
+  });
+  t.mock.method(BioData, "findOne", () => trainee ? { select: async () => trainee } : null);
+  t.mock.method(BioData, "findById", () => ({ select: async () => trainee }));
+  t.mock.method(BioData, "find", filter => ({
+    sort: async () => filter.status === trainee.status ? [trainee] : [],
+  }));
+  t.mock.method(BioData, "findOneAndUpdate", async (filter, update) => {
+    assert.equal(trainee.status, filter.status);
+    assert.equal(trainee.panNumber, filter.panNumber);
+    trainee.set(update.$set);
+    await trainee.validate();
+    return trainee;
+  });
+  for (const sequence of [RegistrationSequence, TraineeRollSequence, EnrollmentSequence]) {
+    t.mock.method(sequence, "findOneAndUpdate", async () => ({ sequence: 15 }));
+  }
+  const request = (path, method, body, token) => fetch(baseUrl + "/api/" + path, {
+    method,
+    headers: {
+      "content-type": "application/json",
+      ...(token && { authorization: "Bearer " + token }),
+    },
+    body: JSON.stringify(body),
+  });
+  const registered = await request("public/register", "POST", {
+    nameEnglish: "Candidate", mobileNumber: mobile, dateOfBirth: "1990-01-01",
+    declarationAccepted: true, panNumber: " abcde1234f ",
+  });
+  assert.equal(registered.status, 201);
+  const pending = await request("users/unverified", "GET", undefined, admin);
+  assert.equal((await pending.json())[0]._id, trainee.id);
+  assert.equal((await login(baseUrl, mobile, "ABCDE1234F")).status, 400);
+  assert.equal((await login(baseUrl, mobile, "01011990")).status, 403);
+  const path = "users/" + trainee.id;
+  assert.equal((await request(path + "/issue-credentials", "POST", {}, admin)).status, 409);
+  assert.equal((await request(path + "/accept", "PATCH", {}, admin)).status, 200);
+  assert.ok(trainee.registrationNumber && trainee.traineeRollNumber && trainee.enrollmentNumber);
+  const { token } = await (await login(baseUrl, mobile, "abcde1234f")).json();
+  assert.ok(token);
+  const change = newPassword => request("user/change-password", "PUT", {
+    currentPassword: "abcde1234f", newPassword, confirmPassword: newPassword,
+  }, token);
+  assert.equal((await change("12345")).status, 400);
+  assert.equal((await change("abcdef")).status, 200);
+  const hash = trainee.password;
+  const issued = await request(path + "/issue-credentials", "POST", {}, admin);
+  assert.equal(issued.status, 200);
+  const body = await issued.json();
+  assert.equal(body.credentials, undefined);
+  assert.equal(body.data.password, undefined);
+  assert.equal(trainee.password, hash);
+  assert.equal((await login(baseUrl, mobile, "ABCDE1234F")).status, 400);
+  assert.equal((await login(baseUrl, mobile, "ABCDEF")).status, 400);
+  assert.equal((await login(baseUrl, mobile, "abcdef")).status, 200);
+});
+
+test("long trainee passwords compare the entire value beyond bcrypt's byte limit", async () => {
+  const { hashCustomPassword, matchesTraineePassword } = require("../utils/traineePassword");
+  const prefix = "a".repeat(72);
+  const user = { password: await hashCustomPassword(prefix + "b") };
+  assert.equal(await matchesTraineePassword(user, prefix + "b"), true);
+  assert.equal(await matchesTraineePassword(user, prefix + "c"), false);
 });

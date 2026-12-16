@@ -24,6 +24,7 @@ const {
   issueCredentialsForUser,
 } = require("../../utils/traineeCredentials");
 
+const { validateRegistration } = require("../../utils/traineePassword");
 const router = express.Router();
 
 router.post("/admin/register", authMiddleware.superAdminOnly, async (req, res) => {
@@ -176,20 +177,19 @@ const issueTraineeCredentials = async (req, res) => {
       if (!user) return res.status(404).json({ message: "User not found" });
       if (user.status === "verified") {
         return res.status(409).json({
-          message: "Credentials changed concurrently. Refresh and retry.",
+          message: "Trainee details changed concurrently. Refresh and retry.",
         });
       }
       return res.status(409).json({
-        message: "Credentials can only be issued to verified trainees",
+        message: "IDs can only be issued to verified trainees",
       });
     }
 
     const data = result.user.toObject();
     delete data.password;
     res.json({
-      message: "Credentials issued. The temporary password is shown only once.",
+      message: "Trainee IDs are complete.",
       data,
-      credentials: result.credentials,
     });
   } catch (err) {
     res.status(500).json({ message: "Server error", error: err.message });
@@ -343,6 +343,8 @@ router.post("/users", async (req, res) => {
       userData.enrollmentCourseId = course._id;
     }
 
+    const error = validateRegistration(userData);
+    if (error) return res.status(400).json({ message: error });
     const result = await createVerifiedTrainee({
       ...userData,
       status: "verified",
@@ -351,11 +353,11 @@ router.post("/users", async (req, res) => {
     });
     const responseData = result.user.toObject();
     delete responseData.password;
+    delete responseData.panLogin;
 
     res.status(201).json({
-      message: "BIO Data added successfully. Credentials are shown only once.",
+      message: "Trainee verified successfully.",
       data: responseData,
-      credentials: result.credentials,
     });
   } catch (err) {
     res.status(500).json({ message: "Server error", error: err.message });

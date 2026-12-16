@@ -1,11 +1,10 @@
 const express = require("express");
-const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const path = require("path");
 const fs = require("fs");
 const { uploadDocuments } = require("../../middleware/uploadDocuments");
 const BioData = require("../../models/BioData");
-const { isValidPassword } = require("../../utils/passwordPolicy");
+const { normalizePan, panError, hashCustomPassword, matchesTraineePassword } = require("../../utils/traineePassword");
 const getJwtSecret = require("../../utils/jwtSecret");
 const Attendance = require("../../models/Attendance");
 
@@ -73,6 +72,11 @@ router.put("/user/profile", async (req, res) => {
       if (req.body[key] !== undefined) updates[key] = req.body[key];
     });
 
+    if (req.body.panNumber !== undefined) {
+      updates.panNumber = normalizePan(req.body.panNumber);
+      if (!updates.panNumber) return res.status(400).json({ message: panError });
+    }
+
     // Ensure the name is not blank
     if (updates.nameEnglish !== undefined && !updates.nameEnglish.trim()) {
       return res.status(400).json({ message: "Name cannot be empty" });
@@ -110,32 +114,20 @@ router.put("/user/change-password", async (req, res) => {
     if (newPassword !== confirmPassword)
       return res.status(400).json({ message: "Passwords don't match" });
 
-    if (!isValidPassword(newPassword))
+    if (typeof newPassword !== "string" || Array.from(newPassword).length < 6)
       return res.status(400).json({
-        message: "Password must be at least 12 characters and no more than 72 UTF-8 bytes",
+        message: "Password must be at least 6 characters",
       });
 
-    const user = await BioData.findById(req.user.userId).select("+password");
+    const user = await BioData.findById(req.user.userId).select("+password +panLogin");
     if (!user) return res.status(404).json({ message: "User not found" });
 
-    let currentPasswordMatches = false;
-    if (user.password) {
-      currentPasswordMatches = await bcrypt.compare(
-        currentPassword,
-        user.password,
-      );
-    } else {
-      const parts = String(user.dateOfBirth || "").split("-");
-      const dobPassword =
-        parts.length === 3 ? `${parts[2]}${parts[1]}${parts[0]}` : "";
-      currentPasswordMatches =
-        dobPassword !== "" && currentPassword === dobPassword;
-    }
-    if (!currentPasswordMatches) {
+    if (!(await matchesTraineePassword(user, currentPassword))) {
       return res.status(400).json({ message: "Current password is incorrect" });
     }
 
-    user.password = await bcrypt.hash(newPassword, 12);
+    user.password = await hashCustomPassword(newPassword);
+    user.panLogin = false;
     user.mustChangePassword = false;
     await user.save();
 

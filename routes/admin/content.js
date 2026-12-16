@@ -12,6 +12,8 @@ const GuestLecture = require("../../models/GuestLecture");
 const FacultyMember = require("../../models/FacultyMember");
 const { validateClassIds } = require("../../utils/trainingClassValidation");
 
+const { uploadLessonPdf, saveWithPdf, removePdf } = require("../../utils/lessonPdf");
+
 const router = express.Router();
 
 router.post("/events", async (req, res) => {
@@ -408,7 +410,7 @@ router.delete("/education/subjects/:id", async (req, res) => {
   }
 });
 
-router.post("/education/lessons", async (req, res) => {
+router.post("/education/lessons", uploadLessonPdf, async (req, res) => {
   try {
     const { title, content, pdfUrl, courseId, subjectId } = req.body;
 
@@ -420,7 +422,7 @@ router.post("/education/lessons", async (req, res) => {
     }
 
     // At least one field required
-    if (!title?.trim() && !content?.trim() && !pdfUrl?.trim()) {
+    if (!title?.trim() && !content?.trim() && !req.file && !pdfUrl?.trim()) {
       return res.status(400).json({
         message: "At least one of Title, Description, or PDF is required",
       });
@@ -438,13 +440,14 @@ router.post("/education/lessons", async (req, res) => {
         .json({ message: "Subject does not belong to this course" });
     }
 
-    const lesson = await Lesson.create({
+    const lesson = await saveWithPdf(req.file, pdf => Lesson.create({
       title: (title || "").trim(),
       content: content || "",
       pdfUrl: pdfUrl || "",
+      ...pdf,
       courseId,
       subjectId,
-    });
+    }));
 
     const populated = await Lesson.findById(lesson._id)
       .populate("courseId", "name")
@@ -459,7 +462,7 @@ router.post("/education/lessons", async (req, res) => {
   }
 });
 
-router.put("/education/lessons/:id", async (req, res) => {
+router.put("/education/lessons/:id", uploadLessonPdf, async (req, res) => {
   try {
     const { title, content, pdfUrl, courseId, subjectId } = req.body;
 
@@ -470,13 +473,16 @@ router.put("/education/lessons/:id", async (req, res) => {
     if (courseId !== undefined) updateData.courseId = courseId;
     if (subjectId !== undefined) updateData.subjectId = subjectId;
 
-    const lesson = await Lesson.findByIdAndUpdate(req.params.id, updateData, {
-      new: true,
-    })
+    const replacePdf = Boolean(req.file) || pdfUrl !== undefined;
+    if (replacePdf) updateData.pdfFileId = null;
+    const previous = await saveWithPdf(req.file, pdf =>
+      Lesson.findByIdAndUpdate(req.params.id, { ...updateData, ...pdf }, { new: false }),
+    );
+    if (!previous) return res.status(404).json({ message: "Lesson not found" });
+    if (replacePdf) await removePdf(previous.pdfFileId);
+    const lesson = await Lesson.findById(previous._id)
       .populate("courseId", "name")
       .populate("subjectId", "name");
-
-    if (!lesson) return res.status(404).json({ message: "Lesson not found" });
 
     res.json({ message: "Lesson updated", data: lesson });
   } catch (err) {
@@ -488,6 +494,7 @@ router.delete("/education/lessons/:id", async (req, res) => {
   try {
     const lesson = await Lesson.findByIdAndDelete(req.params.id);
     if (!lesson) return res.status(404).json({ message: "Lesson not found" });
+    await removePdf(lesson.pdfFileId);
     res.json({ message: "Lesson deleted ✅" });
   } catch (err) {
     res.status(500).json({ message: "Server error", error: err.message });

@@ -4,6 +4,7 @@ const lessonSchema = new mongoose.Schema(
   {
     title: { type: String, default: "", trim: true },
     content: { type: String, default: "" },
+    pdfFileId: mongoose.Schema.Types.ObjectId,
     pdfUrl: { type: String, default: "" },
     courseId: {
       type: mongoose.Schema.Types.ObjectId,

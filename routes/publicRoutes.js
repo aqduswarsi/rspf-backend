@@ -15,6 +15,9 @@ const authMiddleware = require("../middleware/authMiddleware");
 const { validateRegistration, matchesTraineePassword } = require("../utils/traineePassword");
 const getJwtSecret = require("../utils/jwtSecret");
 
+const lessonPdf = require("../utils/lessonPdf");
+const { pipeline } = require("node:stream/promises");
+
 const router = express.Router();
 
 const educationReadAccess = (req, res, next) => {
@@ -319,6 +322,18 @@ router.get("/education/subjects", educationReadAccess, async (req, res) => {
   } catch (err) {
     res.status(500).json({ message: "Server error", error: err.message });
   }
+});
+
+router.get("/education/lessons/:id/pdf", educationReadAccess, async (req, res) => {
+  const lesson = await Lesson.findById(req.params.id).select("courseId pdfFileId");
+  if (!lesson?.pdfFileId) return res.status(404).json({ message: "PDF not found" });
+  if (req.user.role === "user" && (!req.user.classId ||
+      !(await Course.exists({ _id: lesson.courseId, classIds: req.user.classId })))) {
+    return res.status(403).json({ message: "Course access denied" });
+  }
+  res.attachment("lesson.pdf");
+  res.set("Cache-Control", "private, no-store");
+  await pipeline(lessonPdf.bucket().openDownloadStream(lesson.pdfFileId), res);
 });
 
 router.get("/education/lessons", educationReadAccess, async (req, res) => {
